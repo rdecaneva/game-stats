@@ -12,64 +12,22 @@ Currently supported: **Magic: The Gathering** (1v1 and multiplayer, with decks, 
 - Plain CSS, mobile-first, with light and dark themes
 - Docker / docker compose
 
-## Run with Docker
+## Quick start
 
 ```bash
 docker compose up -d --build
 ```
 
-Then open http://localhost:8080 (or http://<your-host>:8080 from a phone on the same network). To use a different host port, set `PORT=9000 docker compose up -d`.
+Then open http://localhost:8080. Data is stored in `./data/stats.db`.
 
-Data is stored in `./data/stats.db` on the host, so it survives rebuilds.
+## Documentation
 
-The container runs as uid 1000. If your user id differs, build with yours so it can write to `./data`:
+See [docs/README.md](docs/README.md):
 
-```bash
-docker compose build --build-arg UID=$(id -u)
-docker compose up -d
-```
-
-## Run locally (without Docker)
-
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt
-.venv/bin/uvicorn app.main:app --reload
-```
-
-## Tests
-
-```bash
-.venv/bin/pytest
-```
-
-## Project layout
-
-```
-app/
-  main.py            FastAPI routes
-  db.py              SQLite schema and queries
-  games/
-    base.py          Game base class: form fields, parsing, stats
-    mtg.py           Magic: The Gathering definition
-    __init__.py      Registry of games
-  templates/         Jinja2 pages (mobile-first)
-  static/style.css   Styles
-tests/
-```
-
-## Adding a new game
-
-1. Create `app/games/<name>.py` with a subclass of `Game`:
-   - `key` (used in URLs, e.g. `"chess"`) and `name` (display name)
-   - `max_players` (number of player rows on the form)
-   - `match_fields`: per-match inputs (`Field(name, label, kind, options, required)`)
-   - `player_fields`: per-player inputs (e.g. faction, character)
-   - Optionally override `summary()` and `stats()` to add game-specific numbers and tables.
-2. Register it in `app/games/__init__.py`.
-
-Results are stored generically (a match row, participant rows, and JSON details), so no
-database migration is needed for a new game.
+- [How to run Game Stats](docs/how-to/run-game-stats.md) (Docker, local, tests)
+- [How to add a new game](docs/how-to/add-a-game.md)
+- [How to deploy behind the shared Decan Cloud ingress](docs/how-to/deploy-behind-shared-ingress.md)
+- [Project layout and stack](docs/reference/project-layout.md)
 
 ## Roadmap
 
