@@ -334,3 +334,11 @@ def test_force_link_rejects_linked_players_and_duplicate_pending_emails(client):
     assert db.set_forced_link(1, "") is None and db.get_player(1)["link_email"] is None
     db.sso_player(ISS, "sub-1", "ryan@example.com", ("Ryan", "de'Caneva"), False)
     assert db.set_forced_link(1, "y@example.com") is not None
+
+
+def test_player_page_details_show_role_and_decanid(client):
+    create(client)
+    db.sso_player(ISS, "sub-1", "ryan@example.com", ("Ryan", "de'Caneva"), True)
+    sign_in(client, 1)
+    html = client.get("/players/1").text
+    assert "<dt>Role</dt>" in html and "<dd>Admin</dd>" in html and "<dd>Linked</dd>" in html

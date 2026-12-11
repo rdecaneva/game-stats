@@ -23,4 +23,46 @@
     <button type="submit" class="btn btn-primary">Save</button>
   </form>
 </div>
+
+<div class="card">
+  <h2>API tokens</h2>
+  <p class="muted">
+    Tokens let other apps (such as Orbit) read stats through the read-only API at <code>/api/v1</code>; see
+    <code>docs/reference-stats-api.md</code>. A token is shown once, when you create it. Revoke one to cut off whatever uses it.
+    {% if env_api_token %}A <code>STATS_API_TOKEN</code> is also set in the server's environment.{% endif %}
+  </p>
+  {% if new_token %}
+  <div class="alert" role="status">
+    <p><strong>New token{% if token_name %} “{{ token_name }}”{% endif %}</strong>. Copy it now, it can't be shown again:</p>
+    <p><code id="new-api-token">{{ new_token }}</code></p>
+  </div>
+  {% endif %}
+  <form method="post" action="/admin/api-tokens">
+    <label class="field">
+      <span class="field-label">Name</span>
+      <input type="text" name="name" maxlength="60" placeholder="For example: Orbit" required>
+    </label>
+    <button type="submit" class="btn btn-primary">Generate token</button>
+  </form>
+  {% if api_tokens %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Name</th><th>Token</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+      <tbody>
+        {% for t in api_tokens %}
+        <tr>
+          <td>{{ t.name }}</td><td><code>{{ t.prefix }}…</code></td><td>{{ t.created_at }} UTC</td>
+          <td>{{ (t.last_used_at ~ ' UTC') if t.last_used_at else 'Never' }}</td>
+          <td>
+            <form method="post" action="/admin/api-tokens/{{ t.id }}/revoke" data-confirm="Revoke {{ t.name }}? Anything using it stops working.">
+              <button class="btn btn-danger btn-small" type="submit">Revoke</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</div>
 {% endblock %}

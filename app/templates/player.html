@@ -27,8 +27,12 @@
 </section>
 
 <section class="card">
-  <h2>Contact</h2>
+  <h2>Details</h2>
   <dl class="details">
+    <dt>Role</dt>
+    <dd>{% if player.is_admin %}Admin{% else %}Player{% endif %}</dd>
+    <dt>decanID</dt>
+    <dd>{% if player.has_login %}Linked{% else %}Not linked{% endif %}</dd>
     <dt>Email</dt>
     <dd>{% if contact.email is none %}<span class="masked">hidden</span>{% else %}{{ contact.email }}{% endif %}</dd>
     <dt>Phone</dt>

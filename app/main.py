@@ -1029,9 +1029,7 @@ def logout():
 
 # ---- admin: BoardGameGeek key ---------------------------------------------
 
-@app.get("/admin", response_class=HTMLResponse)
-def admin(request: Request, saved: bool = False):
-    _require_admin(request)
+def _admin_page(request: Request, saved: bool = False, new_token: str | None = None, token_name: str = ""):
     if get_setting("bgg_api_token"):
         token_source = "database"
     elif os.environ.get("BGG_API_TOKEN"):
@@ -1039,8 +1037,39 @@ def admin(request: Request, saved: bool = False):
     else:
         token_source = None
     return templates.TemplateResponse(
-        request, "admin.html", {"token_source": token_source, "saved": saved}
+        request,
+        "admin.html",
+        {
+            "token_source": token_source, "saved": saved, "api_tokens": db.list_api_tokens(),
+            "new_token": new_token, "token_name": token_name,
+            "env_api_token": bool(os.environ.get("STATS_API_TOKEN")),
+        },
     )
+
+
+@app.get("/admin", response_class=HTMLResponse)
+def admin(request: Request, saved: bool = False):
+    _require_admin(request)
+    return _admin_page(request, saved)
+
+
+@app.post("/admin/api-tokens", response_class=HTMLResponse)
+async def create_api_token_route(request: Request):
+    _require_admin(request)
+    form = await request.form()
+    name = str(form.get("name") or "").strip()
+    token = db.create_api_token(name, request.state.player["id"])
+    # Rendered straight from this response, never redirected, so the token isn't put in a URL.
+    response = _admin_page(request, new_token=token, token_name=name)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/admin/api-tokens/{token_id}/revoke")
+def revoke_api_token_route(request: Request, token_id: int):
+    _require_admin(request)
+    db.revoke_api_token(token_id)
+    return RedirectResponse("/admin?saved=true", status_code=303)
 
 
 # ---- planning --------------------------------------------------------------

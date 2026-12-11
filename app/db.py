@@ -1,4 +1,7 @@
+import hashlib
 import json
+import secrets
+import time
 import uuid
 import os
 import sqlite3
@@ -80,6 +83,16 @@ CREATE TABLE IF NOT EXISTS games (
     thumbnail  TEXT,
     synced_at  TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    name         TEXT NOT NULL,
+    token_hash   TEXT NOT NULL UNIQUE,
+    prefix       TEXT NOT NULL,
+    created_by   INTEGER,
+    created_at   TEXT NOT NULL,
+    last_used_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -648,6 +661,50 @@ def move_game_field(field_id: int, direction: str) -> None:
             return
         conn.execute("UPDATE game_fields SET position = ? WHERE id = ?", (neighbor["position"], field["id"]))
         conn.execute("UPDATE game_fields SET position = ? WHERE id = ?", (field["position"], neighbor["id"]))
+
+
+# ---- API tokens ------------------------------------------------------------
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.gmtime())
+
+
+def create_api_token(name: str, created_by: int | None) -> str:
+    """Make a read-API token. Only its hash is stored, so the returned value is shown once."""
+    token = "gs_" + secrets.token_urlsafe(32)
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO api_tokens (name, token_hash, prefix, created_by, created_at) VALUES (?, ?, ?, ?, ?)",
+            (name.strip()[:60] or "Unnamed token", _token_hash(token), token[:7], created_by, _now()),
+        )
+    return token
+
+
+def check_api_token(token: str) -> bool:
+    if not token:
+        return False
+    with connect() as conn:
+        row = conn.execute("SELECT id FROM api_tokens WHERE token_hash = ?", (_token_hash(token),)).fetchone()
+        if row is not None:
+            conn.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (_now(), row["id"]))
+    return row is not None
+
+
+def list_api_tokens() -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, name, prefix, created_at, last_used_at FROM api_tokens ORDER BY id DESC"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def revoke_api_token(token_id: int) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM api_tokens WHERE id = ?", (token_id,))
 
 
 def get_setting(key: str) -> str | None:
