@@ -1,3 +1,42 @@
+{% macro admin_actions(game_key, field_id, f, scope) %}
+  {% if field_id %}
+  <span class="field-admin-actions">
+    <button type="button" class="icon-btn" title="Edit “{{ f.label }}”"
+            data-edit-field
+            data-action="/games/{{ game_key }}/template/{{ field_id }}/edit"
+            data-field-name="{{ f.name }}"
+            data-label="{{ f.label }}"
+            data-kind="{{ f.kind }}"
+            data-options="{{ f.options|join('\n') }}"
+            data-required="{{ '1' if f.required else '' }}"
+            data-scope="{{ scope }}">✎</button>
+    {# A real <form> here would nest inside the match-entry form, which HTML forbids
+       and silently breaks: the browser drops the inner <form> tag and its stray
+       </form> closes the OUTER form early. Use a plain button + fetch instead. #}
+    <button type="button" class="icon-btn" title="Delete “{{ f.label }}”"
+            data-confirm-action
+            data-action="/games/{{ game_key }}/template/{{ field_id }}/delete"
+            data-confirm="Remove the “{{ f.label }}” field? Past matches keep any values already recorded for it, but the field disappears from this form.">✕</button>
+  </span>
+  {% endif %}
+{% endmacro %}
+
+{# Built-ins (location, length, score, guest, non-competing) aren't admin-defined fields:
+   they store into dedicated columns rather than details JSON (see main.py), so they're
+   turned on/off with a single toggle route instead of the add/edit/delete field panel. #}
+{% macro builtin_remove(game_key, name, label) %}
+<button type="button" class="icon-btn" title="Remove “{{ label }}”"
+        data-confirm-action
+        data-action="/games/{{ game_key }}/builtins/{{ name }}/toggle"
+        data-confirm="Remove the “{{ label }}” field? Past matches keep any values already recorded for it, but the field disappears from this form.">✕</button>
+{% endmacro %}
+
+{% macro builtin_add(game_key, name, label) %}
+<button type="button" class="add-field-btn" data-confirm-action
+        data-action="/games/{{ game_key }}/builtins/{{ name }}/toggle"
+        data-confirm="Add “{{ label }}” to this game's form?">+ {{ label }}</button>
+{% endmacro %}
+
 {% macro cell_input(f, value, listid=None, name=None) -%}
   {% set name = name or f.name %}
   {%- if f.kind == "select" %}
@@ -7,8 +46,19 @@
     <option value="{{ opt }}" {% if value == opt %}selected{% endif %}>{{ opt }}</option>
     {% endfor %}
   </select>
+  {%- elif f.kind == "radio" %}
+  <div class="radio-group">
+    {% for opt in f.options %}
+    <label class="check"><input type="radio" name="{{ name }}" value="{{ opt }}" {% if value == opt %}checked{% endif %}> <span>{{ opt }}</span></label>
+    {% endfor %}
+  </div>
+  {%- elif f.kind == "checkbox" %}
+  <input type="checkbox" name="{{ name }}" value="1" {% if value %}checked{% endif %}>
   {%- elif f.kind == "textarea" %}
   <textarea name="{{ name }}" rows="2">{{ value or '' }}</textarea>
+  {%- elif f.kind in ("date", "url", "email") %}
+  <input type="{{ f.kind }}" name="{{ name }}" value="{{ value or '' }}"
+         autocomplete="off" {% if f.required %}required{% endif %}>
   {%- else %}
   <input type="{{ 'number' if f.kind == 'number' else 'text' }}"
          {% if f.kind == 'number' %}inputmode="numeric" min="0"{% endif %}
@@ -19,9 +69,56 @@
   {%- endif %}
 {%- endmacro %}
 
-{% macro input(f, value, listid=None, name=None) -%}
-<label class="field">
-  <span class="field-label">{{ f.label }}{% if f.required %} <span class="req">*</span>{% endif %}</span>
+{% macro input(f, value, listid=None, name=None, game_key=None, field_id=None, scope=None) -%}
+  {% set name = name or f.name %}
+  {%- if f.kind == "section" %}
+<div class="field-section" data-field-wrapper="{{ name }}">
+  <h3>{{ f.label }}</h3>
+  {{ admin_actions(game_key, field_id, f, scope) }}
+</div>
+  {%- elif f.kind == "checkbox" %}
+<div class="field-check-row" data-field-wrapper="{{ name }}">
+  <label class="check field-check">
+    <input type="checkbox" name="{{ name }}" value="1" {% if value %}checked{% endif %}>
+    <span>{{ f.label }}{% if f.required %} <span class="req">*</span>{% endif %}</span>
+  </label>
+  {{ admin_actions(game_key, field_id, f, scope) }}
+</div>
+  {%- elif f.kind == "table" %}
+  {{ table_field(f, value, name, game_key, field_id, scope) }}
+  {%- else %}
+<label class="field" data-field-wrapper="{{ name }}">
+  <span class="field-label">
+    {{ f.label }}{% if f.required %} <span class="req">*</span>{% endif %}
+    {{ admin_actions(game_key, field_id, f, scope) }}
+  </span>
   {{ cell_input(f, value, listid, name) }}
 </label>
+  {%- endif %}
+{%- endmacro %}
+
+{% macro table_field(f, value, name=None, game_key=None, field_id=None, scope=None) -%}
+  {% set name = name or f.name %}
+  {% set rows = value or [{}] %}
+<div class="field table-field" data-table-field data-field-name="{{ name }}" data-field-wrapper="{{ name }}">
+  <span class="field-label">
+    {{ f.label }}{% if f.required %} <span class="req">*</span>{% endif %}
+    {{ admin_actions(game_key, field_id, f, scope) }}
+  </span>
+  <div class="table-wrap">
+    <table class="mini-table">
+      <thead><tr>{% for col in f.options %}<th>{{ col }}</th>{% endfor %}<th></th></tr></thead>
+      <tbody data-table-body>
+        {% for row in rows %}
+        <tr>
+          {% for col in f.options %}<td><input type="text" data-col="{{ col }}" value="{{ row.get(col, '') }}"></td>{% endfor %}
+          <td><button type="button" class="btn btn-small row-remove" data-table-remove>&times;</button></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <button type="button" class="btn btn-small" data-table-add>+ Add row</button>
+  <input type="hidden" name="{{ name }}" data-table-value>
+</div>
 {%- endmacro %}

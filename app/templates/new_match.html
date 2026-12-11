@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_fields.html" import input, cell_input %}
+{% from "_fields.html" import input, cell_input, admin_actions, builtin_add, builtin_remove %}
 {% block title %}{{ heading or 'New match' }} · {{ game.name }}{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -26,41 +26,94 @@
     <input type="time" name="played_at" value="{{ values.get('played_at') or '' }}">
   </label>
 
-  {% for f in game.match_fields %}
-    {{ input(f, values.get(f.name)) }}
+  {% set is_admin = request.state.player and request.state.player.is_admin %}
+  {% for f in game.all_match_fields %}
+    {% set fid = field_ids.get(f.name) %}
+    {% if f.kind == "table" %}
+      {{ input(f, values.get(f.name) | fromjson, game_key=game.key, field_id=fid, scope="match") }}
+    {% else %}
+      {{ input(f, values.get(f.name), game_key=game.key, field_id=fid, scope="match") }}
+    {% endif %}
   {% endfor %}
-
+  {% if 'location' in game.enabled_builtins %}
   <label class="field">
-    <span class="field-label">Location</span>
+    <span class="field-label">
+      Location
+      {% if is_admin %}{{ builtin_remove(game.key, 'location', 'Location') }}{% endif %}
+    </span>
     <input type="text" name="location" value="{{ values.get('location') or '' }}"
            list="locations" autocomplete="off">
   </label>
+  {% endif %}
 
+  {% if 'duration' in game.enabled_builtins %}
   <label class="field">
-    <span class="field-label">Length (minutes)</span>
+    <span class="field-label">
+      Length (minutes)
+      {% if is_admin %}{{ builtin_remove(game.key, 'duration', 'Length (minutes)') }}{% endif %}
+    </span>
     <input type="number" name="duration_minutes" inputmode="decimal" min="0" step="any"
            value="{{ values.get('duration_minutes') or '' }}">
   </label>
+  {% endif %}
+
+  {% if is_admin %}
+  <div class="field-admin-toolbar">
+    <button type="button" class="add-field-btn" data-add-field data-scope="match"
+            data-action="/games/{{ game.key }}/template/new">+ Add more</button>
+    {% if 'location' not in game.enabled_builtins %}{{ builtin_add(game.key, 'location', 'Location') }}{% endif %}
+    {% if 'duration' not in game.enabled_builtins %}{{ builtin_add(game.key, 'duration', 'Length (minutes)') }}{% endif %}
+  </div>
+  {% endif %}
+
+  {% set show_score = 'score' in game.enabled_builtins %}
+  {% set show_extra = ('guest' in game.enabled_builtins) or ('nonplayer' in game.enabled_builtins) %}
+  {% set player_cols = 1 + game.all_player_fields|length + (1 if show_score else 0) + 1
+                        + (1 if show_extra else 0) + (1 if is_admin else 0) %}
 
   <h2>Players</h2>
-  <p class="muted small">Fill in at least two, using “Add player” for more. Tick the box next to the winner (optional). Use “More” for guests or non-competing entries.</p>
+  {% set has_guest = 'guest' in game.enabled_builtins %}
+  {% set has_nonplayer = 'nonplayer' in game.enabled_builtins %}
+  <p class="muted small">
+    Fill in at least two, using “Add player” for more. Tick the box next to the winner (optional).
+    {% if has_guest and has_nonplayer %}Use ⋮ for guests or non-competing entries.
+    {% elif has_guest %}Use ⋮ for guests.
+    {% elif has_nonplayer %}Use ⋮ for non-competing entries.
+    {% endif %}
+  </p>
 
   <div class="table-wrap">
     <table class="player-table">
       <thead>
         <tr>
           <th>Player</th>
-          {% for f in game.player_fields %}<th>{{ f.label }}</th>{% endfor %}
-          <th>Score</th>
+          {% for f in game.all_player_fields %}
+          <th>
+            {{ f.label }}
+            {{ admin_actions(game.key, field_ids.get(f.name), f, "player") }}
+          </th>
+          {% endfor %}
+          {% if show_score %}
+          <th>
+            Score
+            {% if is_admin %}{{ builtin_remove(game.key, 'score', 'Score') }}{% endif %}
+          </th>
+          {% endif %}
           <th class="winner-cell">Winner</th>
-          <th></th>
+          {% if show_extra %}<th class="action-cell"></th>{% endif %}
+          {% if is_admin %}
+          <th class="action-cell">
+            <button type="button" class="add-field-btn add-field-col" data-add-field data-scope="player"
+                    data-action="/games/{{ game.key }}/template/new" title="Add more">+</button>
+          </th>
+          {% endif %}
         </tr>
       </thead>
       <tbody>
         {% set ns = namespace(more_rows=false) %}
         {% for i in range(game.max_players) %}
         {% set row_ns = namespace(field_filled=false) %}
-        {% for f in game.player_fields %}
+        {% for f in game.all_player_fields %}
           {% if values.get('player_%d_%s' % (i, f.name)) %}{% set row_ns.field_filled = true %}{% endif %}
         {% endfor %}
         {% set has_data = values.get('player_%d_name' % i) or values.get('player_%d_score' % i)
@@ -74,33 +127,44 @@
             <input type="text" name="player_{{ i }}_name" value="{{ values.get('player_%d_name' % i) or '' }}"
                    list="names" autocomplete="off" placeholder="Player {{ i + 1 }}">
           </td>
-          {% for f in game.player_fields %}
+          {% for f in game.all_player_fields %}
           <td>{{ cell_input(f, values.get('player_%d_%s' % (i, f.name)), listid=f.name ~ '-list', name='player_%d_%s' % (i, f.name)) }}</td>
           {% endfor %}
+          {% if show_score %}
           <td>
             <input type="number" name="player_{{ i }}_score" inputmode="numeric" step="1"
                    value="{{ values.get('player_%d_score' % i) or '' }}">
           </td>
+          {% endif %}
           <td class="winner-cell">
             <input type="checkbox" name="player_{{ i }}_winner" value="1" {% if values.get('player_%d_winner' % i) %}checked{% endif %}>
           </td>
-          <td>
-            <button type="button" class="btn btn-small row-more"
-                    onclick="this.closest('tr').nextElementSibling.hidden = !this.closest('tr').nextElementSibling.hidden">More</button>
+          {% if show_extra %}
+          <td class="action-cell">
+            <button type="button" class="icon-btn row-more" title="More options"
+                    onclick="this.closest('tr').nextElementSibling.hidden = !this.closest('tr').nextElementSibling.hidden">⋮</button>
           </td>
+          {% endif %}
+          {% if is_admin %}<td class="action-cell"></td>{% endif %}
         </tr>
+        {% if show_extra %}
         <tr class="player-extra" {% if row_hidden or not extra_open %}hidden{% endif %}>
-          <td colspan="{{ game.player_fields|length + 4 }}">
+          <td colspan="{{ player_cols }}">
+            {% if 'guest' in game.enabled_builtins %}
             <label class="check">
               <input type="checkbox" name="player_{{ i }}_guest" value="1" {% if values.get('player_%d_guest' % i) %}checked{% endif %}>
               <span>Guest (no player profile)</span>
             </label>
+            {% endif %}
+            {% if 'nonplayer' in game.enabled_builtins %}
             <label class="check">
               <input type="checkbox" name="player_{{ i }}_nonplayer" value="1" {% if values.get('player_%d_nonplayer' % i) %}checked{% endif %}>
               <span>Not competing (automa, bot, explainer)</span>
             </label>
+            {% endif %}
           </td>
         </tr>
+        {% endif %}
         {% endfor %}
       </tbody>
     </table>
@@ -109,13 +173,21 @@
   <button type="button" class="btn add-player" id="add-player">+ Add player</button>
   {% endif %}
 
+  {% if is_admin %}
+  <div class="field-admin-toolbar">
+    {% if not show_score %}{{ builtin_add(game.key, 'score', 'Score') }}{% endif %}
+    {% if 'guest' not in game.enabled_builtins %}{{ builtin_add(game.key, 'guest', 'Guest') }}{% endif %}
+    {% if 'nonplayer' not in game.enabled_builtins %}{{ builtin_add(game.key, 'nonplayer', 'Not competing') }}{% endif %}
+  </div>
+  {% endif %}
+
   <datalist id="locations">
     {% for name in suggestions.get('location', []) %}<option value="{{ name }}">{% endfor %}
   </datalist>
   <datalist id="names">
     {% for name in suggestions.get('player', []) %}<option value="{{ name }}">{% endfor %}
   </datalist>
-  {% for f in game.player_fields %}
+  {% for f in game.all_player_fields %}
   <datalist id="{{ f.name }}-list">
     {% for s in suggestions.get(f.name, []) %}<option value="{{ s }}">{% endfor %}
   </datalist>
@@ -132,6 +204,165 @@ document.getElementById("add-player").addEventListener("click", function () {
   row.hidden = false;
   if (!document.querySelector("table.player-table tr.player-row[hidden]")) this.hidden = true;
 });
+</script>
+{% endif %}
+
+{% if is_admin %}
+<div id="field-panel" class="card form field-panel" hidden>
+  <div class="page-head">
+    <div class="panel-title-group">
+      <h2 id="field-panel-title">Add field</h2>
+      <label class="check">
+        <input type="checkbox" id="field-panel-required">
+        <span>Required</span>
+      </label>
+    </div>
+    <button type="button" class="link-btn" id="field-panel-cancel">Cancel</button>
+  </div>
+  <div id="field-panel-errors" class="alert" role="alert" hidden><ul></ul></div>
+  <label class="field">
+    <span class="field-label">Title <span class="req">*</span></span>
+    <input type="text" id="field-panel-label">
+  </label>
+  <label class="field">
+    <span class="field-label">Type <span class="req">*</span></span>
+    <select id="field-panel-kind">
+      {% for value, label in field_kinds %}
+      <option value="{{ value }}" {% if value in match_only_kinds %}data-match-only{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="field" id="field-panel-options-wrap" hidden>
+    <span class="field-label">Options <span class="req">*</span></span>
+    <textarea id="field-panel-options" rows="4" placeholder="One per line"></textarea>
+  </label>
+  <button type="button" class="btn btn-primary btn-block" id="field-panel-save">Save field</button>
+</div>
+
+<script>
+(function () {
+  var panel = document.getElementById("field-panel");
+  var title = document.getElementById("field-panel-title");
+  var labelInput = document.getElementById("field-panel-label");
+  var kindSelect = document.getElementById("field-panel-kind");
+  var optionsWrap = document.getElementById("field-panel-options-wrap");
+  var optionsInput = document.getElementById("field-panel-options");
+  var requiredInput = document.getElementById("field-panel-required");
+  var errorsBox = document.getElementById("field-panel-errors");
+  var saveBtn = document.getElementById("field-panel-save");
+  var cancelBtn = document.getElementById("field-panel-cancel");
+  var optionKinds = {{ option_kinds | tojson }};
+  var matchOnlyKinds = {{ match_only_kinds | tojson }};
+  var currentAction = null;
+  var currentScope = null;
+  var currentVerb = "Add";
+  var kindNouns = { section: "section", table: "table" };
+
+  function syncKind() {
+    optionsWrap.hidden = optionKinds.indexOf(kindSelect.value) === -1;
+    requiredInput.closest(".check").hidden = kindSelect.value === "section";
+    Array.prototype.forEach.call(kindSelect.options, function (opt) {
+      opt.hidden = opt.hasAttribute("data-match-only") && currentScope !== "match";
+    });
+    if (matchOnlyKinds.indexOf(kindSelect.value) !== -1 && currentScope !== "match") {
+      kindSelect.value = "text";
+    }
+    title.textContent = currentVerb + " " + (kindNouns[kindSelect.value] || "field");
+  }
+  kindSelect.addEventListener("change", syncKind);
+
+  function showErrors(errors) {
+    var list = errorsBox.querySelector("ul");
+    list.innerHTML = "";
+    errors.forEach(function (e) {
+      var li = document.createElement("li");
+      li.textContent = e;
+      list.appendChild(li);
+    });
+    errorsBox.hidden = errors.length === 0;
+  }
+
+  // No <form> here on purpose: this panel lives inside the match-entry form,
+  // and forms can't nest. Enter in a text field would otherwise submit that
+  // outer form instead of saving this one, so Enter is handled explicitly.
+  function stopEnter(e) {
+    if (e.key === "Enter") { e.preventDefault(); save(); }
+  }
+  labelInput.addEventListener("keydown", stopEnter);
+  optionsInput.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); save(); }
+  });
+
+  function positionPanel(trigger, scope) {
+    if (scope === "player") {
+      document.querySelector(".table-wrap").insertAdjacentElement("afterend", panel);
+      return;
+    }
+    var wrapper = trigger.closest("[data-field-wrapper]") || trigger;
+    wrapper.insertAdjacentElement("afterend", panel);
+  }
+
+  function openPanel(trigger, opts) {
+    if (!panel.hidden && currentAction === opts.action) {
+      panel.hidden = true;
+      return;
+    }
+    positionPanel(trigger, opts.scope);
+    currentAction = opts.action;
+    currentScope = opts.scope;
+    currentVerb = opts.verb;
+    labelInput.value = opts.label || "";
+    kindSelect.value = opts.kind || "text";
+    optionsInput.value = opts.options || "";
+    requiredInput.checked = opts.required === "1";
+    showErrors([]);
+    syncKind();
+    panel.hidden = false;
+    labelInput.focus();
+  }
+
+  document.querySelectorAll("[data-add-field]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      openPanel(btn, { action: btn.getAttribute("data-action"), verb: "Add", scope: btn.getAttribute("data-scope") });
+    });
+  });
+
+  document.querySelectorAll("[data-edit-field]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      openPanel(btn, {
+        action: btn.getAttribute("data-action"),
+        verb: "Edit",
+        scope: btn.getAttribute("data-scope"),
+        label: btn.getAttribute("data-label"),
+        kind: btn.getAttribute("data-kind"),
+        options: btn.getAttribute("data-options"),
+        required: btn.getAttribute("data-required"),
+      });
+    });
+  });
+
+  cancelBtn.addEventListener("click", function () { panel.hidden = true; });
+
+  function save() {
+    var body = new FormData();
+    body.append("scope", currentScope);
+    body.append("label", labelInput.value);
+    body.append("kind", kindSelect.value);
+    body.append("options", optionsInput.value);
+    if (requiredInput.checked) body.append("required", "1");
+    fetch(currentAction, { method: "POST", body: body, headers: { "X-Requested-With": "fetch" } })
+      .then(function (r) { return r.json().then(function (data) { return { status: r.status, data: data }; }); })
+      .then(function (result) {
+        if (result.status === 200 && result.data.ok) {
+          window.location.reload();
+        } else {
+          showErrors(result.data.errors || ["Something went wrong."]);
+        }
+      })
+      .catch(function () { showErrors(["Something went wrong."]); });
+  }
+  saveBtn.addEventListener("click", save);
+})();
 </script>
 {% endif %}
 {% endblock %}

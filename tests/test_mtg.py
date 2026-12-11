@@ -1,9 +1,10 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from .conftest import sign_in
 from app import db
 from app.db import load_matches
-from app.games import CODE_GAMES as GAMES
+from app.games import get_game
 from app.games.base import group_results
 from app.main import app
 
@@ -36,10 +37,8 @@ def login(client):
         data={"first_name": "Auth", "last_name": "User", "email": "auth@example.com"},
         follow_redirects=False,
     )
-    player_id = r.headers["location"].rsplit("/", 1)[1]
-    r = client.post(f"/players/{player_id}/login-link", follow_redirects=False)
-    token = r.headers["location"].rsplit("/", 1)[1]
-    client.post(f"/confirm/{token}", data={"password": "test-password", "confirm": "test-password"})
+    player_id = int(r.headers["location"].rsplit("/", 1)[1])
+    sign_in(client, player_id)
 
 
 def login_admin(client):
@@ -63,8 +62,11 @@ def mtg_form(**extra):
     return FakeForm(base)
 
 
-def test_parse_marks_single_winner_and_types_values():
-    game = GAMES["mtg"]
+def test_parse_marks_single_winner_and_types_values(client):
+    # Format/turns/deck are seeded into the database on startup (see
+    # games/__init__.py:seed_default_fields), so parse_form needs the db-backed
+    # game instance, not the bare CODE_GAMES entry.
+    game = get_game("mtg")
     details, participants, errors = game.parse_form(mtg_form())
 
     assert errors == []
@@ -74,8 +76,8 @@ def test_parse_marks_single_winner_and_types_values():
     assert participants[0]["details"] == {"deck": "Atraxa"}
 
 
-def test_parse_reports_missing_format_and_too_few_players():
-    game = GAMES["mtg"]
+def test_parse_reports_missing_format_and_too_few_players(client):
+    game = get_game("mtg")
     form = mtg_form(format="", player_1_name="")
     _, participants, errors = game.parse_form(form)
 
@@ -84,8 +86,8 @@ def test_parse_reports_missing_format_and_too_few_players():
     assert len(participants) == 1
 
 
-def test_parse_rejects_non_numeric_turns():
-    game = GAMES["mtg"]
+def test_parse_rejects_non_numeric_turns(client):
+    game = get_game("mtg")
     _, _, errors = game.parse_form(mtg_form(turns="lots"))
     assert "Turns must be a whole number." in errors
 

@@ -26,6 +26,7 @@ See [docs/README.md](docs/README.md):
 
 - [How to run Game Stats](docs/how-to/run-game-stats.md) (Docker, local, tests)
 - [How to add a new game](docs/how-to/add-a-game.md)
+- [How to sign in with decanID](docs/how-to/sign-in-with-decanid.md)
 - [How to deploy behind the shared Decan Cloud ingress](docs/how-to/deploy-behind-shared-ingress.md)
 - [Project layout and stack](docs/reference/project-layout.md)
 
@@ -33,5 +34,4 @@ See [docs/README.md](docs/README.md):
 
 - Edit existing matches
 - Per-player filters and head-to-head records
-- Authentication if the app is exposed beyond your network
 - iOS app that talks to the same JSON API (a `/api` layer is the next step)

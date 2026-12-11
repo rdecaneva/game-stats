@@ -2,14 +2,9 @@
 {% block title %}{{ player.display }} · Game Stats{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>{{ player.display }}{% if player.is_admin %} <span class="tag">admin</span>{% endif %}</h1>
+  <h1>{{ player.display }}{% if player.has_login %} <span class="tag tag-decanid" title="Linked to a decanID account">decanID</span>{% endif %}{% if player.is_admin %} <span class="tag">admin</span>{% endif %}</h1>
   <div class="actions">
     {% if can_edit %}<a class="btn" href="/players/{{ player.id }}/edit">Edit</a>{% endif %}
-    {% if not player.has_login %}
-    <form method="post" action="/players/{{ player.id }}/login-link" class="inline-form">
-      <button class="btn btn-primary" type="submit">Create login</button>
-    </form>
-    {% endif %}
   </div>
 </div>
 

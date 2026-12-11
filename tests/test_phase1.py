@@ -3,6 +3,7 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
+from .conftest import sign_in
 from app import db, stats
 from app.charts import duration_chart, score_chart, win_pie
 from app.main import app
@@ -29,10 +30,8 @@ def login(client):
         data={"first_name": "Auth", "last_name": "User", "email": "auth@example.com"},
         follow_redirects=False,
     )
-    player_id = r.headers["location"].rsplit("/", 1)[1]
-    r = client.post(f"/players/{player_id}/login-link", follow_redirects=False)
-    token = r.headers["location"].rsplit("/", 1)[1]
-    client.post(f"/confirm/{token}", data={"password": "test-password", "confirm": "test-password"})
+    player_id = int(r.headers["location"].rsplit("/", 1)[1])
+    sign_in(client, player_id)
 
 
 def play(client, date="2026-10-01", location="", duration="", **extra):

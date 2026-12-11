@@ -16,7 +16,22 @@
       {% endif %}
     </div>
   </div>
-  <a class="btn btn-primary" href="/games/{{ game.key }}/new">+ New match</a>
+  <div class="page-head-actions">
+    {% if request.state.player and request.state.player.is_admin %}
+    {% if game.bgg_id %}
+    <form method="post" action="/games/{{ game.key }}/sync" class="inline-form">
+      <button type="submit" class="btn btn-small" title="{% if game.synced_at %}Last synced {{ game.synced_at }} UTC{% else %}Never synced{% endif %}">Sync with BGG</button>
+    </form>
+    {% endif %}
+    {% if game.is_bgg_managed %}
+    <form method="post" action="/games/{{ game.key }}/delete" class="inline-form"
+          data-confirm="Remove {{ game.name }} from Games? Its matches stay recorded and will relink automatically if it's added again.">
+      <button type="submit" class="btn btn-small btn-danger">Remove</button>
+    </form>
+    {% endif %}
+    {% endif %}
+    <a class="btn btn-primary" href="/games/{{ game.key }}/new">+ New match</a>
+  </div>
 </div>
 
 {% if locations %}

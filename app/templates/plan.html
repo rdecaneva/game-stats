@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}{{ game_name }} plan · Game Stats{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ game_name }}</h1>
+  <div class="page-head-actions">
+    <a class="btn" href="/planning/{{ plan.id }}/export.pdf">Export PDF</a>
+    {% if can_edit %}
+    <a class="btn" href="/planning/{{ plan.id }}/edit">Edit</a>
+    <form method="post" action="/planning/{{ plan.id }}/clone" class="inline-form">
+      <button class="btn" type="submit">Clone for a future game</button>
+    </form>
+    <form method="post" action="/planning/{{ plan.id }}/delete" class="inline-form"
+          data-confirm="Delete this plan? This can't be undone.">
+      <button class="btn btn-danger" type="submit">Delete</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<p class="muted">{{ plan.planned_on }}{% if plan.planned_at %} at {{ plan.planned_at }}{% endif %}</p>
+
+<section class="card">
+  <h2>Players</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Player</th><th>Invited</th><th>Confirmed</th><th></th></tr></thead>
+      <tbody>
+        {% for r in roster %}
+        <tr>
+          <td>{{ r.display }}</td>
+          <td>{{ "✓" if r.invited else "" }}</td>
+          <td>{{ "✓" if r.confirmed else "" }}</td>
+          <td>
+            {% if r.player_id == viewer_id %}
+            <form method="post" action="/planning/{{ plan.id }}/players/{{ viewer_id }}/confirm" class="inline-form">
+              <input type="hidden" name="confirmed" value="{{ '0' if r.confirmed else '1' }}">
+              <button class="btn btn-small {{ 'btn-primary' if not r.confirmed else '' }}" type="submit">
+                {{ "Cancel RSVP" if r.confirmed else "I'm in" }}
+              </button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{% if plan.notes %}
+<section class="card">
+  <h2>Notes</h2>
+  <p class="notes">{{ plan.notes }}</p>
+</section>
+{% endif %}
+
+{% if plan.chores %}
+<section class="card">
+  <h2>Chores</h2>
+  <ul class="match-list">
+    {% for row in plan.chores %}
+    <li class="match">{{ row.get('Chore', '') }}{% if row.get('Who') %} — <strong>{{ row['Who'] }}</strong>{% endif %}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if plan.food %}
+<section class="card">
+  <h2>Food</h2>
+  <ul class="match-list">
+    {% for row in plan.food %}
+    <li class="match">{{ row.get('Item', '') }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

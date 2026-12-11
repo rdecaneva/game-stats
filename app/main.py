@@ -1,18 +1,20 @@
+import json
 import os
 import re
 import secrets
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import auth, bgg, charts, db, stats
+from . import api, auth, bgg, charts, db, oidc, orbit_import, planning_pdf, stats
 from .db import (
+    delete_added_game,
     delete_match,
     get_setting,
     init_db,
@@ -23,8 +25,8 @@ from .db import (
     set_setting,
     update_match,
 )
-from .games import all_games, get_game
-from .games.base import Game, Table
+from .games import all_games, get_game, seed_default_fields
+from .games.base import BUILTIN_FIELDS, Game, RESERVED_FIELD_NAMES, Table
 from .players import validate_player
 from .ranking import assign_ranks
 
@@ -34,6 +36,7 @@ BASE_DIR = Path(__file__).parent
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    seed_default_fields()
     yield
 
 
@@ -41,18 +44,34 @@ app = FastAPI(title="Game Stats", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
 # Cache-bust static assets so a deploy's CSS/JS changes show up without a hard refresh.
+templates.env.globals["app_version"] = (BASE_DIR / "VERSION").read_text().strip()
 templates.env.globals["asset_version"] = int((BASE_DIR / "static" / "style.css").stat().st_mtime)
 
 
-# Paths reachable without a session: logging in, setting a password from a login link,
-# and creating a new player record (which is how someone gets into the system at all,
-# before they have any login to speak of).
-PUBLIC_PREFIXES = ("/static/", "/login", "/confirm/", "/players/new")
-PUBLIC_PATTERNS = (re.compile(r"^/players/\d+/login-link$"),)
+def _fromjson(value):
+    """Jinja filter: parse a JSON string back to Python, passing through non-strings and None."""
+    if not value or not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except ValueError:
+        return None
+
+
+templates.env.filters["fromjson"] = _fromjson
+
+
+# Paths reachable without a session: the decanID sign-in routes and static files. Everyone
+# else gets the sign-in page; new players arrive by signing in with decanID.
+PUBLIC_PREFIXES = ("/static/", "/auth/", "/login", "/api/import/", "/api/v1/")
+PUBLIC_PATTERNS: tuple = ()
 
 
 def _is_public(path: str) -> bool:
     return path.startswith(PUBLIC_PREFIXES) or any(p.match(path) for p in PUBLIC_PATTERNS)
+
+
+app.include_router(api.router)
 
 
 @app.middleware("http")
@@ -61,7 +80,7 @@ async def attach_session(request: Request, call_next):
     request.state.player = db.get_player(player_id) if player_id else None
     if request.state.player is None and not _is_public(request.url.path):
         return templates.TemplateResponse(
-            request, "login.html", {"errors": [], "email": ""}, status_code=401
+            request, "login.html", {"errors": []}, status_code=401
         )
     return await call_next(request)
 
@@ -78,6 +97,7 @@ def _describe(game: Game, match: dict) -> dict:
     winners = [p["player"] for p in match["participants"] if p["won"]]
     seconds = match["duration_seconds"]
     return {
+        "orbit": match.get("orbit"),
         "id": match["id"],
         "game_key": game.key,
         "game_name": game.name,
@@ -104,6 +124,7 @@ def _session_cookie(response, player_id: int):
         auth.COOKIE,
         auth.session_value(player_id),
         httponly=True,
+        secure=oidc.ORIGIN.startswith("https://"),
         samesite="lax",
         max_age=60 * 60 * 24 * 30,
     )
@@ -171,9 +192,32 @@ async def add_game(request: Request):
     return RedirectResponse(f"/games/{key}", status_code=303)
 
 
+BGG_SYNC_INTERVAL = timedelta(days=90)
+
+
+def _bgg_stale(synced_at: str | None) -> bool:
+    if synced_at is None:
+        return True
+    return datetime.now() - datetime.fromisoformat(synced_at) > BGG_SYNC_INTERVAL
+
+
+def _sync_game_from_bgg(game: Game) -> Game:
+    """Refresh a BGG-added game's cached thumbnail/year/designers. No-ops without a token
+    or if BGG can't be reached; the stale copy keeps showing until the next attempt."""
+    info = bgg.fetch(game.bgg_id) if bgg.configured() else None
+    if info is None:
+        return game
+    save_added_game(
+        game.key, game.name, game.bgg_id, info.year, list(info.designers), info.thumbnail
+    )
+    return get_game(game.key)
+
+
 @app.get("/games/{key}", response_class=HTMLResponse)
 def game_page(request: Request, key: str, location: str | None = None):
     game = _get_game(key)
+    if game.is_bgg_managed and _bgg_stale(game.synced_at):
+        game = _sync_game_from_bgg(game)
     location_id = _location_arg(location)
     everything = load_matches(game.key)
     here = _at_location(everything, location_id)
@@ -203,6 +247,184 @@ def game_page(request: Request, key: str, location: str | None = None):
             "location_id": location_id,
         },
     )
+
+
+@app.post("/games/{key}/sync")
+def sync_game_route(request: Request, key: str):
+    _require_admin(request)
+    game = _get_game(key)
+    if game.is_bgg_managed:
+        _sync_game_from_bgg(game)
+    elif game.bgg_id:
+        # Code-defined games (e.g. TI4) aren't stored in the games table, so there's no
+        # cached row to refresh: just force a fresh lookup past bgg.fetch's in-process cache.
+        bgg.resync(game.bgg_id)
+    return RedirectResponse(f"/games/{key}", status_code=303)
+
+
+@app.post("/games/{key}/delete")
+def delete_game_route(request: Request, key: str):
+    _require_admin(request)
+    game = _get_game(key)
+    if not game.is_bgg_managed:
+        raise HTTPException(status_code=400, detail="Only BGG-added games can be removed")
+    delete_added_game(key)
+    return RedirectResponse("/games", status_code=303)
+
+
+# ---- game template fields (admin) -----------------------------------------
+
+FIELD_KINDS = [
+    ("text", "Text"),
+    ("number", "Number"),
+    ("textarea", "Text area"),
+    ("select", "Dropdown"),
+    ("radio", "Radio buttons"),
+    ("checkbox", "Checkbox"),
+    ("date", "Date"),
+    ("url", "URL"),
+    ("email", "Email"),
+    ("table", "Table (repeating rows)"),
+    ("section", "New section"),
+]
+MATCH_ONLY_KINDS = ("table", "section")
+OPTION_KINDS = ("select", "radio", "table")
+
+
+def _slugify(label: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", label.strip().lower()).strip("_")
+    return slug or "field"
+
+
+def _unique_field_name(game_key: str, scope: str, label: str, field_id: int | None) -> str:
+    # Reserved names are always off-limits, even when that built-in is currently disabled
+    # for this game: re-enabling it later must not collide with a custom field someone
+    # named "Location" or "Score" in the meantime.
+    existing = RESERVED_FIELD_NAMES | {
+        f["name"] for f in db.list_game_fields(game_key, scope) if f["id"] != field_id
+    }
+    base = _slugify(label)
+    name = base
+    n = 2
+    while name in existing:
+        name = f"{base}_{n}"
+        n += 1
+    return name
+
+
+def _parse_field_form(form, locked_scope: str | None = None) -> tuple[dict, list[str]]:
+    """Validate a field form. Scope is fixed at creation (locked_scope) and never
+    changes after: match/player details are stored in different places entirely,
+    so moving a field between scopes would orphan any values already recorded."""
+    errors: list[str] = []
+    scope = locked_scope or (form.get("scope") if form.get("scope") in ("match", "player") else None)
+    label = (form.get("label") or "").strip()
+    kind = form.get("kind") or ""
+    if not label:
+        errors.append("Title is required.")
+    if kind not in dict(FIELD_KINDS):
+        errors.append("Choose a field type.")
+    if scope is None:
+        errors.append("Unknown scope.")
+    if kind in MATCH_ONLY_KINDS and scope != "match":
+        errors.append(f"{dict(FIELD_KINDS).get(kind, kind)} fields can only be added to the match, not per player.")
+    options = [o.strip() for o in (form.get("options") or "").splitlines() if o.strip()]
+    if kind in OPTION_KINDS and not options:
+        errors.append("List at least one option, one per line.")
+    required = form.get("required") == "1"
+    return {
+        "scope": scope, "label": label, "kind": kind, "options": options, "required": required,
+    }, errors
+
+
+def _is_ajax(request: Request) -> bool:
+    return request.headers.get("X-Requested-With") == "fetch"
+
+
+@app.post("/games/{key}/template/new")
+async def create_game_field(request: Request, key: str):
+    _require_admin(request)
+    _get_game(key)
+    form = await request.form()
+    fields, errors = _parse_field_form(form)
+    if errors:
+        if _is_ajax(request):
+            return JSONResponse({"errors": errors}, status_code=422)
+        raise HTTPException(status_code=422, detail="; ".join(errors))
+    name = _unique_field_name(key, fields["scope"], fields["label"], None)
+    db.save_game_field(
+        key, fields["scope"], name, fields["label"], fields["kind"], fields["options"], fields["required"]
+    )
+    if _is_ajax(request):
+        return JSONResponse({"ok": True})
+    return RedirectResponse(f"/games/{key}/new", status_code=303)
+
+
+@app.post("/games/{key}/template/{field_id}/edit")
+async def update_game_field(request: Request, key: str, field_id: int):
+    _require_admin(request)
+    _get_game(key)
+    field = db.get_game_field(field_id)
+    if field is None or field["game_key"] != key:
+        raise HTTPException(status_code=404, detail="Unknown field")
+    form = await request.form()
+    fields, errors = _parse_field_form(form, locked_scope=field["scope"])
+    if errors:
+        if _is_ajax(request):
+            return JSONResponse({"errors": errors}, status_code=422)
+        raise HTTPException(status_code=422, detail="; ".join(errors))
+    # name is fixed at creation: matches already recorded are keyed by it, so it never changes.
+    db.save_game_field(
+        key, field["scope"], field["name"], fields["label"], fields["kind"], fields["options"],
+        fields["required"], field_id=field_id,
+    )
+    if _is_ajax(request):
+        return JSONResponse({"ok": True})
+    return RedirectResponse(f"/games/{key}/new", status_code=303)
+
+
+@app.post("/games/{key}/template/{field_id}/delete")
+def delete_game_field_route(request: Request, key: str, field_id: int):
+    _require_admin(request)
+    field = db.get_game_field(field_id)
+    if field is None or field["game_key"] != key:
+        raise HTTPException(status_code=404, detail="Unknown field")
+    db.delete_game_field(field_id)
+    return RedirectResponse(f"/games/{key}/new", status_code=303)
+
+
+@app.post("/games/{key}/template/{field_id}/move")
+async def move_game_field_route(request: Request, key: str, field_id: int):
+    _require_admin(request)
+    field = db.get_game_field(field_id)
+    form = await request.form()
+    direction = form.get("direction")
+    if field is None or field["game_key"] != key or direction not in ("up", "down"):
+        raise HTTPException(status_code=404, detail="Unknown field")
+    db.move_game_field(field_id, direction)
+    return RedirectResponse(f"/games/{key}/new", status_code=303)
+
+
+@app.post("/games/{key}/builtins/{name}/toggle")
+def toggle_builtin_field(request: Request, key: str, name: str):
+    """Turn one of the optional built-ins (location, length, score, guest, non-competing)
+    on or off for this game. On: add its row. Off: remove it, same as deleting any other
+    field — past matches keep whatever they already recorded in their dedicated column."""
+    _require_admin(request)
+    _get_game(key)
+    spec = BUILTIN_FIELDS.get(name)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="Unknown built-in field")
+    existing = next(
+        (f for f in db.list_game_fields(key, spec["scope"]) if f["name"] == name), None
+    )
+    if existing:
+        db.delete_game_field(existing["id"])
+    else:
+        db.save_game_field(key, spec["scope"], name, spec["label"], "builtin", [], False)
+    if _is_ajax(request):
+        return JSONResponse({"ok": True})
+    return RedirectResponse(f"/games/{key}/new", status_code=303)
 
 
 @app.get("/games/{key}/matches/{match_id}", response_class=HTMLResponse)
@@ -236,6 +458,11 @@ def _render_form(
     # The player picker offers every player record, not just names seen in matches.
     suggestions["player"] = [p["display"] for p in db.list_players()]
     suggestions["location"] = [loc["name"] for loc in db.list_locations()]
+    # Admins edit the template right on this form: map field name -> db id for the
+    # custom (admin-added) fields only, so built-in code-defined fields stay read-only.
+    field_ids: dict[str, int] = {}
+    if request.state.player and request.state.player["is_admin"]:
+        field_ids = {f["name"]: f["id"] for f in db.list_game_fields(game.key)}
     return templates.TemplateResponse(
         request,
         "new_match.html",
@@ -248,6 +475,10 @@ def _render_form(
             "action": action,
             "heading": heading,
             "cancel_url": cancel_url,
+            "field_ids": field_ids,
+            "field_kinds": FIELD_KINDS,
+            "match_only_kinds": MATCH_ONLY_KINDS,
+            "option_kinds": OPTION_KINDS,
         },
         status_code=status,
     )
@@ -278,7 +509,27 @@ def _match_to_values(match: dict) -> dict:
     return values
 
 
-def _parse_match_form(game: Game, form) -> tuple[str, str | None, dict, list[dict], int | None, list[str]]:
+def _carry_forward_disabled_fields(
+    game: Game, old_participants: list[dict] | None, participants: list[dict]
+) -> None:
+    """A disabled built-in has no input on the form, so re-submitting it would otherwise
+    wipe out whatever that participant already had. Paired up by row order (only matters
+    on edit, where old_participants is the match's current rows)."""
+    if old_participants is None:
+        return
+    enabled = game.enabled_builtins
+    for old, new in zip(old_participants, participants):
+        if "score" not in enabled:
+            new["score"] = old["score"]
+        if "nonplayer" not in enabled:
+            new["is_player"] = old["is_player"]
+        if "guest" not in enabled:
+            new["guest"] = old["player_id"] is None
+
+
+def _parse_match_form(
+    game: Game, form, old_participants: list[dict] | None = None
+) -> tuple[str, str | None, dict, list[dict], int | None, list[str]]:
     """Validate a submitted match form. Shared by create and edit."""
     errors: list[str] = []
     played_on = (form.get("played_on") or "").strip() or date.today().isoformat()
@@ -290,6 +541,7 @@ def _parse_match_form(game: Game, form) -> tuple[str, str | None, dict, list[dic
 
     details, participants, parse_errors = game.parse_form(form)
     errors += parse_errors
+    _carry_forward_disabled_fields(game, old_participants, participants)
     duration, duration_error = _duration_seconds(form)
     if duration_error:
         errors.append(duration_error)
@@ -380,12 +632,16 @@ def edit_match_form(request: Request, key: str, match_id: int):
 async def update_match_route(request: Request, key: str, match_id: int):
     _require_admin(request)
     game = _get_game(key)
-    if not load_matches(game.key, match_id=match_id):
+    found = load_matches(game.key, match_id=match_id)
+    if not found:
         raise HTTPException(status_code=404, detail="Unknown play")
+    current = found[0]
     form = await request.form()
     values = {k: form.get(k) for k in form.keys()}
 
-    played_on, played_at, details, participants, duration, errors = _parse_match_form(game, form)
+    played_on, played_at, details, participants, duration, errors = _parse_match_form(
+        game, form, old_participants=current["participants"]
+    )
     if errors:
         return _render_form(
             request,
@@ -399,14 +655,21 @@ async def update_match_route(request: Request, key: str, match_id: int):
         )
 
     assign_ranks(participants)
+    # Disabled built-ins have no input on the form; keep what the match already had
+    # instead of letting an absent field null it out.
+    location_id = (
+        db.location_id_for(form.get("location") or "")
+        if "location" in game.enabled_builtins else current["location_id"]
+    )
+    duration_seconds = duration if "duration" in game.enabled_builtins else current["duration_seconds"]
     update_match(
         match_id,
         played_on,
         details,
         participants,
         played_at=played_at,
-        location_id=db.location_id_for(form.get("location") or ""),
-        duration_seconds=duration,
+        location_id=location_id,
+        duration_seconds=duration_seconds,
     )
     return RedirectResponse(f"/games/{game.key}/matches/{match_id}", status_code=303)
 
@@ -578,24 +841,19 @@ async def update_player(request: Request, player_id: int):
     return RedirectResponse(f"/players/{player_id}", status_code=303)
 
 
-@app.post("/players/{player_id}/admin")
-async def set_admin(request: Request, player_id: int):
-    """Admins grant or remove admin rights. There must always be at least one admin."""
-    viewer = request.state.player
-    if viewer is None or not viewer["is_admin"]:
-        raise HTTPException(status_code=403, detail="Only admins can change admin rights")
-    target = db.get_player(player_id)
-    if target is None:
-        raise HTTPException(status_code=404, detail="Unknown player")
+@app.post("/players/{player_id}/force-link")
+async def force_link_player(request: Request, player_id: int):
+    _require_admin(request)
+    if db.get_player(player_id) is None:
+        raise HTTPException(status_code=404, detail="Player not found")
     form = await request.form()
-    make_admin = form.get("make_admin") == "1"
-    if not make_admin and viewer["id"] == player_id:
-        raise HTTPException(status_code=422, detail="You can't remove your own admin rights")
-    db.set_admin(player_id, make_admin)
-    next_url = form.get("next") or f"/players/{player_id}"
-    if not next_url.startswith("/") or next_url.startswith("//"):
-        next_url = f"/players/{player_id}"
-    return RedirectResponse(next_url, status_code=303)
+    error = db.set_forced_link(player_id, str(form.get("decanid_email") or ""))
+    if error:
+        player = db.get_player(player_id)
+        return _render_player_form(
+            request, player, [error], "Edit player", f"/players/{player_id}/edit", 422
+        )
+    return RedirectResponse(f"/players/{player_id}/edit", status_code=303)
 
 
 @app.post("/players/{player_id}/delete")
@@ -685,80 +943,86 @@ def player_page(request: Request, player_id: int, location: str | None = None):
     )
 
 
-@app.post("/players/{player_id}/login-link")
-def create_login_link(player_id: int):
-    player = db.get_player(player_id)
-    if player is None:
-        raise HTTPException(status_code=404, detail="Unknown player")
-    if player["has_login"]:
-        return RedirectResponse(f"/players/{player_id}", status_code=303)
-    token = secrets.token_urlsafe(24)
-    db.set_login_token(player_id, token)
-    return RedirectResponse(f"/confirm/{token}", status_code=303)
+# ---- import from Orbit -----------------------------------------------------
+
+@app.post("/api/import/orbit")
+async def import_from_orbit(request: Request):
+    """Orbit's server posts a finished game here. Authenticated by a shared bearer token, not a
+    browser session (the only route outside sign-in that skips it, hence the /api/import/ prefix)."""
+    expected = os.environ.get("ORBIT_IMPORT_TOKEN", "")
+    if not expected:
+        raise HTTPException(status_code=503, detail="Orbit import is not configured")
+    given = request.headers.get("authorization", "")
+    if not secrets.compare_digest(given, f"Bearer {expected}"):
+        raise HTTPException(status_code=401, detail="Invalid import token")
+    if int(request.headers.get("content-length") or 0) > 1_000_000:
+        raise HTTPException(status_code=413, detail="Payload too large")
+    try:
+        result = orbit_import.import_game(await request.json())
+    except (ValueError, orbit_import.BadPayload) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {**result, "url": f"{oidc.ORIGIN}/games/ti4/matches/{result['match_id']}"}
 
 
-# ---- login ---------------------------------------------------------------
+# ---- login (decanID) -----------------------------------------------------
 
-@app.get("/confirm/{token}", response_class=HTMLResponse)
-def confirm_form(request: Request, token: str):
-    player_id = db.player_id_for_token(token)
-    if player_id is None:
-        raise HTTPException(status_code=404, detail="This link has expired or was already used.")
-    return templates.TemplateResponse(
-        request,
-        "confirm.html",
-        {"player": db.get_player(player_id), "token": token, "errors": []},
-    )
-
-
-@app.post("/confirm/{token}")
-async def confirm_submit(request: Request, token: str):
-    player_id = db.player_id_for_token(token)
-    if player_id is None:
-        raise HTTPException(status_code=404, detail="This link has expired or was already used.")
-    form = await request.form()
-    password = form.get("password") or ""
-    errors: list[str] = []
-    if len(password) < auth.MIN_PASSWORD:
-        errors.append(f"Password must be at least {auth.MIN_PASSWORD} characters.")
-    if password != (form.get("confirm") or ""):
-        errors.append("Passwords don't match.")
-    if errors:
-        return templates.TemplateResponse(
-            request,
-            "confirm.html",
-            {"player": db.get_player(player_id), "token": token, "errors": errors},
-            status_code=422,
-        )
-    db.set_password(player_id, auth.hash_password(password))
-    return _session_cookie(RedirectResponse(f"/players/{player_id}", status_code=303), player_id)
+def _login_page(request: Request, errors: list[str], status_code: int = 401):
+    return templates.TemplateResponse(request, "login.html", {"errors": errors}, status_code=status_code)
 
 
 @app.get("/login", response_class=HTMLResponse)
 def login_form(request: Request):
-    return templates.TemplateResponse(request, "login.html", {"errors": [], "email": ""})
+    return _login_page(request, [], 200)
 
 
-@app.post("/login")
-async def login_submit(request: Request):
-    form = await request.form()
-    email = (form.get("email") or "").strip()
-    login = db.get_login(db.norm(email)) if email else None
-    if login is None or login["password_hash"] is None or not auth.verify_password(
-        form.get("password") or "", login["password_hash"]
-    ):
-        return templates.TemplateResponse(
-            request,
-            "login.html",
-            {"errors": ["Email or password is wrong."], "email": email},
-            status_code=401,
-        )
-    return _session_cookie(RedirectResponse(f"/players/{login['id']}", status_code=303), login["id"])
+@app.get("/auth/login")
+def sso_login(request: Request):
+    try:
+        url, flow = oidc.begin()
+    except Exception:
+        return _login_page(request, ["decanID can't be reached right now. Try again shortly."], 502)
+    response = RedirectResponse(url, status_code=303)
+    response.set_cookie(
+        auth.FLOW_COOKIE, auth.sign_blob(flow, 600), max_age=600, httponly=True,
+        secure=oidc.ORIGIN.startswith("https://"), samesite="lax",
+    )
+    return response
+
+
+@app.get("/auth/callback")
+def sso_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    flow = auth.read_blob(request.cookies.get(auth.FLOW_COOKIE))
+    if error or not code or flow is None or not secrets.compare_digest(state, flow["state"]):
+        return _login_page(request, ["That sign-in didn't complete. Please try again."])
+    try:
+        claims = oidc.complete(code, flow)
+    except oidc.SignInError as exc:
+        return _login_page(request, [str(exc)])
+    except Exception:
+        return _login_page(request, ["That sign-in couldn't be verified. Please try again."])
+    groups = set(claims.get("groups") or [])
+    if not groups & {oidc.ADMIN_GROUP, oidc.USER_GROUP}:
+        return _login_page(request, ["Your decanID account doesn't have access to Game Stats."], 403)
+    # A first sign-in is matched to a player by email, so decanID must have verified it.
+    email = claims.get("email") or ""
+    first, last = oidc.names({**claims, "email": email or "unknown@invalid"})
+    verified = bool(email) and claims.get("email_verified") is True
+    player_id = db.sso_player(
+        claims["iss"], claims["sub"], email if verified else "", (first, last), oidc.ADMIN_GROUP in groups
+    )
+    if player_id is None:
+        return _login_page(request, [
+            "Verify your email address with decanID, then sign in again. "
+            "If this email already belongs to another account, ask an admin for help."
+        ], 403)
+    response = _session_cookie(RedirectResponse("/", status_code=303), player_id)
+    response.delete_cookie(auth.FLOW_COOKIE)
+    return response
 
 
 @app.post("/logout")
 def logout():
-    response = RedirectResponse("/", status_code=303)
+    response = RedirectResponse(oidc.logout_url(), status_code=303)
     response.delete_cookie(auth.COOKIE)
     return response
 
@@ -777,6 +1041,249 @@ def admin(request: Request, saved: bool = False):
     return templates.TemplateResponse(
         request, "admin.html", {"token_source": token_source, "saved": saved}
     )
+
+
+# ---- planning --------------------------------------------------------------
+
+def _get_plan_or_404(plan_id: int) -> dict:
+    plan = db.get_plan(plan_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Unknown plan")
+    return plan
+
+
+def _require_plan_view(request: Request, plan_id: int) -> dict:
+    """Owner, admins, invited players, and anyone granted access via the permissions
+    list can see a plan. Everyone else gets a 404, same as if it didn't exist —
+    a plan is never exposed to anyone outside it."""
+    plan = _get_plan_or_404(plan_id)
+    viewer = request.state.player
+    visible = viewer and (
+        viewer["is_admin"]
+        or plan["owner_id"] == viewer["id"]
+        or db.is_invited(plan_id, viewer["id"])
+        or db.has_plan_access(plan_id, viewer["id"])
+    )
+    if not visible:
+        raise HTTPException(status_code=404, detail="Unknown plan")
+    return plan
+
+
+def _require_plan_edit(request: Request, plan_id: int) -> dict:
+    """Only the owner and admins can edit a plan's details, roster, chores and food."""
+    plan = _get_plan_or_404(plan_id)
+    viewer = request.state.player
+    if not (viewer and (viewer["is_admin"] or plan["owner_id"] == viewer["id"])):
+        raise HTTPException(status_code=404, detail="Unknown plan")
+    return plan
+
+
+def _describe_plan(plan: dict, games: dict) -> dict:
+    game = games.get(plan["game"])
+    roster = db.plan_roster(plan["id"])
+    return {
+        **plan,
+        "game_name": game.name if game else plan["game"],
+        "invited_count": sum(1 for r in roster if r["invited"]),
+        "confirmed_count": sum(1 for r in roster if r["confirmed"]),
+    }
+
+
+def _parse_table_rows(raw) -> list[dict]:
+    try:
+        rows = json.loads(raw) if raw else []
+    except ValueError:
+        rows = []
+    return [row for row in rows if any((v or "").strip() for v in row.values())]
+
+
+def _resolve_invited_names(names: list[str]) -> tuple[list[int], list[str]]:
+    """Each row's typed player name -> a player id, same lookup the match form uses."""
+    errors: list[str] = []
+    ids: list[int] = []
+    for name in (n.strip() for n in names):
+        if not name:
+            continue
+        found = db.find_player_ids_by_label(name)
+        if not found:
+            # Someone new to the app: add them now; an admin can fill in their email later.
+            ids.append(db.create_unlinked_player(name))
+        elif len(found) > 1:
+            errors.append(f"More than one player is called “{name}”. Give them distinct nicknames.")
+        else:
+            ids.append(found[0])
+    return ids, errors
+
+
+def _parse_plan_form(form) -> tuple[dict, list[int], list[int], list[str]]:
+    errors: list[str] = []
+    game = form.get("game") or ""
+    if game not in all_games():
+        errors.append("Choose a game.")
+    planned_on = (form.get("planned_on") or "").strip()
+    if not planned_on:
+        errors.append("Date is required.")
+    else:
+        try:
+            date.fromisoformat(planned_on)
+        except ValueError:
+            errors.append("Date is not valid.")
+    fields = {
+        "game": game,
+        "planned_on": planned_on,
+        "planned_at": (form.get("planned_at") or "").strip() or None,
+        "notes": (form.get("notes") or "").strip(),
+        "chores": _parse_table_rows(form.get("chores")),
+        "food": _parse_table_rows(form.get("food")),
+    }
+    invited_ids, name_errors = _resolve_invited_names(form.getlist("invited_name"))
+    errors += name_errors
+    access_ids = [int(v) for v in form.getlist("access") if v.isdigit()]
+    return fields, invited_ids, access_ids, errors
+
+
+def _render_plan_form(
+    request, values, errors, title, action, status=200, invited_names=None, access_ids=None
+):
+    return templates.TemplateResponse(
+        request,
+        "plan_form.html",
+        {
+            "values": values,
+            "errors": errors,
+            "title": title,
+            "action": action,
+            "games": all_games(),
+            "players": db.list_players(),
+            "invited_names": invited_names or [],
+            "access_ids": set(access_ids or []),
+        },
+        status_code=status,
+    )
+
+
+@app.get("/planning", response_class=HTMLResponse)
+def planning_list(request: Request):
+    viewer = request.state.player
+    games = all_games()
+    plans = [_describe_plan(p, games) for p in db.list_plans(viewer["id"], viewer["is_admin"])]
+    return templates.TemplateResponse(request, "planning.html", {"plans": plans})
+
+
+@app.get("/planning/new", response_class=HTMLResponse)
+def new_plan_form(request: Request):
+    return _render_plan_form(request, {}, [], "New plan", "/planning/new")
+
+
+@app.post("/planning/new")
+async def create_plan(request: Request):
+    viewer = request.state.player
+    form = await request.form()
+    fields, invited_ids, access_ids, errors = _parse_plan_form(form)
+    if errors:
+        values = {k: form.get(k) for k in form.keys()}
+        names = form.getlist("invited_name")
+        return _render_plan_form(
+            request, values, errors, "New plan", "/planning/new", 422, names, access_ids
+        )
+    plan_id = db.save_plan(viewer["id"], invited_ids=invited_ids, **fields)
+    db.set_plan_access(plan_id, access_ids)
+    return RedirectResponse(f"/planning/{plan_id}", status_code=303)
+
+
+@app.get("/planning/{plan_id}", response_class=HTMLResponse)
+def plan_page(request: Request, plan_id: int):
+    plan = _require_plan_view(request, plan_id)
+    viewer = request.state.player
+    games = all_games()
+    game = games.get(plan["game"])
+    return templates.TemplateResponse(
+        request,
+        "plan.html",
+        {
+            "plan": plan,
+            "game_name": game.name if game else plan["game"],
+            "roster": db.plan_roster(plan_id),
+            "can_edit": viewer["is_admin"] or plan["owner_id"] == viewer["id"],
+            "viewer_id": viewer["id"],
+        },
+    )
+
+
+@app.get("/planning/{plan_id}/export.pdf")
+def export_plan_pdf(request: Request, plan_id: int):
+    plan = _require_plan_view(request, plan_id)
+    game = all_games().get(plan["game"])
+    game_name = game.name if game else plan["game"]
+    pdf = planning_pdf.build(plan, game_name, db.plan_roster(plan_id))
+    filename = f"{_slugify(game_name)}-plan-{plan_id}.pdf"
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/planning/{plan_id}/edit", response_class=HTMLResponse)
+def edit_plan_form(request: Request, plan_id: int):
+    plan = _require_plan_edit(request, plan_id)
+    values = {
+        "game": plan["game"],
+        "planned_on": plan["planned_on"],
+        "planned_at": plan["planned_at"] or "",
+        "notes": plan["notes"],
+        "chores": json.dumps(plan["chores"]),
+        "food": json.dumps(plan["food"]),
+    }
+    invited_names = [r["display"] for r in db.plan_roster(plan_id) if r["invited"]]
+    return _render_plan_form(
+        request, values, [], "Edit plan", f"/planning/{plan_id}/edit",
+        invited_names=invited_names, access_ids=db.plan_access_ids(plan_id),
+    )
+
+
+@app.post("/planning/{plan_id}/edit")
+async def update_plan_route(request: Request, plan_id: int):
+    plan = _require_plan_edit(request, plan_id)
+    form = await request.form()
+    fields, invited_ids, access_ids, errors = _parse_plan_form(form)
+    if errors:
+        values = {k: form.get(k) for k in form.keys()}
+        names = form.getlist("invited_name")
+        return _render_plan_form(
+            request, values, errors, "Edit plan", f"/planning/{plan_id}/edit", 422,
+            names, access_ids,
+        )
+    db.save_plan(plan["owner_id"], invited_ids=invited_ids, plan_id=plan_id, **fields)
+    db.set_plan_access(plan_id, access_ids)
+    return RedirectResponse(f"/planning/{plan_id}", status_code=303)
+
+
+@app.post("/planning/{plan_id}/players/{player_id}/confirm")
+async def set_confirmed_route(request: Request, plan_id: int, player_id: int):
+    _require_plan_view(request, plan_id)
+    viewer = request.state.player
+    if viewer["id"] != player_id and not viewer["is_admin"]:
+        raise HTTPException(status_code=403, detail="You can only confirm for yourself")
+    if not db.is_invited(plan_id, player_id):
+        raise HTTPException(status_code=404, detail="Not invited to this plan")
+    form = await request.form()
+    db.set_confirmed(plan_id, player_id, form.get("confirmed") == "1")
+    return RedirectResponse(f"/planning/{plan_id}", status_code=303)
+
+
+@app.post("/planning/{plan_id}/clone")
+def clone_plan_route(request: Request, plan_id: int):
+    _require_plan_edit(request, plan_id)
+    new_id = db.clone_plan(plan_id, request.state.player["id"])
+    return RedirectResponse(f"/planning/{new_id}/edit", status_code=303)
+
+
+@app.post("/planning/{plan_id}/delete")
+def delete_plan_route(request: Request, plan_id: int):
+    _require_plan_edit(request, plan_id)
+    db.delete_plan(plan_id)
+    return RedirectResponse("/planning", status_code=303)
 
 
 @app.post("/admin/bgg-token")

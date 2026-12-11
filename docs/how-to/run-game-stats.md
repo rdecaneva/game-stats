@@ -30,3 +30,7 @@ python3 -m venv .venv
 ```bash
 .venv/bin/pytest
 ```
+
+## Version
+
+The version lives in `app/VERSION` (plain `MAJOR.MINOR.PATCH`) and shows in the bottom-right corner of every page. After a completed change, run `python3 scripts/bump-version.py` to raise the patch number; edit the file by hand for minor or major releases.

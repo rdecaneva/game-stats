@@ -1,4 +1,5 @@
 import json
+import uuid
 import os
 import sqlite3
 import unicodedata
@@ -49,6 +50,15 @@ CREATE TABLE IF NOT EXISTS matches (
     created_at       TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Full Orbit statistics for a match that was sent from an Orbit game. Kept apart from
+-- matches.details so editing the match in the form never wipes them.
+CREATE TABLE IF NOT EXISTS orbit_matches (
+    match_id      INTEGER PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
+    orbit_game_id TEXT NOT NULL UNIQUE,
+    data          TEXT NOT NULL,
+    imported_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS participants (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     match_id  INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
@@ -68,6 +78,7 @@ CREATE TABLE IF NOT EXISTS games (
     year       TEXT,
     designers  TEXT NOT NULL DEFAULT '[]',
     thumbnail  TEXT,
+    synced_at  TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -76,9 +87,60 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS game_fields (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    game_key TEXT NOT NULL,
+    scope    TEXT NOT NULL,              -- 'match' or 'player'
+    name     TEXT NOT NULL,              -- form field name, unique within (game_key, scope)
+    label    TEXT NOT NULL,
+    kind     TEXT NOT NULL,              -- text|number|textarea|select|radio|checkbox|date|url|email|section|table
+    options  TEXT NOT NULL DEFAULT '[]', -- JSON list: select/radio choices, or table column labels
+    required INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS plans (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id   INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+    game       TEXT NOT NULL,
+    planned_on TEXT NOT NULL DEFAULT '',
+    planned_at TEXT,
+    notes      TEXT NOT NULL DEFAULT '',
+    chores     TEXT NOT NULL DEFAULT '[]',
+    food       TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- A plan's roster: who's invited and who has confirmed. A row's absence means
+-- "not invited" — dropping a row (e.g. when unchecking invited on save) also
+-- drops any confirmation, same as never having been asked.
+CREATE TABLE IF NOT EXISTS plan_players (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id   INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+    invited   INTEGER NOT NULL DEFAULT 1,
+    confirmed INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(plan_id, player_id)
+);
+
+-- Extra viewers granted access to a plan beyond its owner, admins, and invited roster
+-- (e.g. someone helping coordinate who isn't actually playing).
+CREATE TABLE IF NOT EXISTS plan_access (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id   INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+    UNIQUE(plan_id, player_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_matches_game ON matches(game, played_on);
 CREATE INDEX IF NOT EXISTS idx_participants_match ON participants(match_id);
 CREATE INDEX IF NOT EXISTS idx_participants_player ON participants(player_id);
+CREATE INDEX IF NOT EXISTS idx_game_fields_game ON game_fields(game_key, scope, position);
+CREATE INDEX IF NOT EXISTS idx_plans_owner ON plans(owner_id);
+CREATE INDEX IF NOT EXISTS idx_plan_players_plan ON plan_players(plan_id);
+CREATE INDEX IF NOT EXISTS idx_plan_players_player ON plan_players(player_id);
+CREATE INDEX IF NOT EXISTS idx_plan_access_plan ON plan_access(plan_id);
+CREATE INDEX IF NOT EXISTS idx_plan_access_player ON plan_access(player_id);
 """
 
 PARTICIPANTS_TABLE = SCHEMA[SCHEMA.index("CREATE TABLE IF NOT EXISTS participants"):SCHEMA.index("CREATE INDEX IF NOT EXISTS idx_matches_game")]
@@ -115,6 +177,17 @@ def init_db() -> None:
         # Databases created before admins existed need the column added.
         if "is_admin" not in _columns(conn, "players"):
             conn.execute("ALTER TABLE players ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+        # decanID single sign-on links a player to an identity by (issuer, subject).
+        for col in ("oidc_issuer", "oidc_subject"):
+            if col not in _columns(conn, "players"):
+                conn.execute(f"ALTER TABLE players ADD COLUMN {col} TEXT")
+        # An admin's "force link": the next verified sign-in with this decanID email is tied to the player.
+        if "link_email_key" not in _columns(conn, "players"):
+            conn.execute("ALTER TABLE players ADD COLUMN link_email_key TEXT")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_players_oidc "
+            "ON players(oidc_issuer, oidc_subject) WHERE oidc_subject IS NOT NULL"
+        )
         # Databases created before location details existed need the columns added.
         loc_cols = _columns(conn, "locations")
         for col in ("type", "street", "city", "region", "postal_code"):
@@ -127,6 +200,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE matches ADD COLUMN duration_seconds INTEGER")
         if "played_at" not in match_cols:
             conn.execute("ALTER TABLE matches ADD COLUMN played_at TEXT")
+        if "synced_at" not in _columns(conn, "games"):
+            conn.execute("ALTER TABLE games ADD COLUMN synced_at TEXT")
         # Older participants required a player and had no guest, non-player, score or rank.
         # SQLite can't drop NOT NULL in place, so rebuild the table and keep the rows.
         if "label" not in _columns(conn, "participants"):
@@ -150,7 +225,7 @@ def norm(text: str) -> str:
 
 
 def display_name(first: str, last: str, nickname: str) -> str:
-    name = f"{first} {last}"
+    name = f"{first} {last}".strip()
     return f"{name} ({nickname})" if nickname else name
 
 
@@ -167,7 +242,8 @@ def _player(row) -> dict:
         "show_phone": bool(row["show_phone"]),
         "is_admin": bool(row["is_admin"]),
         "display": display_name(row["first_name"], row["last_name"], row["nickname"]),
-        "has_login": row["password_hash"] is not None,
+        "has_login": row["oidc_subject"] is not None,
+        "link_email": row["link_email_key"],
     }
 
 
@@ -211,31 +287,25 @@ def save_player(fields: dict, player_id: int | None = None) -> int:
     return player_id
 
 
+def create_unlinked_player(label: str) -> int:
+    """Add a player known only by name (for example someone typed into a plan or imported).
+
+    They have no email yet, so the unique email key is a placeholder that can never match a real
+    address. An admin sets the real email on the player's page; when that person later signs in
+    with decanID using that email, the record is linked to their account."""
+    parts = " ".join(label.split()).split(" ")
+    first, last = parts[0], " ".join(parts[1:])
+    return save_player({
+        "first_name": first, "last_name": last, "nickname": "", "email": "", "phone": "", "notes": "",
+        "first_key": norm(first), "last_key": norm(last), "nick_key": "",
+        "email_key": f"unlinked:{uuid.uuid4().hex}",
+    })
+
+
 def find_player_ids_by_label(label: str) -> list[int]:
     """Player ids whose display name matches a label. More than one means the label is ambiguous."""
     wanted = norm(label)
     return [p["id"] for p in list_players() if norm(p["display"]) == wanted]
-
-
-def get_login(email_key: str) -> dict | None:
-    with connect() as conn:
-        row = conn.execute(
-            "SELECT id, password_hash FROM players WHERE email_key = ?", (email_key,)
-        ).fetchone()
-    return dict(row) if row else None
-
-
-def set_login_token(player_id: int, token: str) -> None:
-    with connect() as conn:
-        conn.execute("UPDATE players SET confirm_token = ? WHERE id = ?", (token, player_id))
-
-
-def player_id_for_token(token: str) -> int | None:
-    with connect() as conn:
-        row = conn.execute(
-            "SELECT id FROM players WHERE confirm_token = ?", (token,)
-        ).fetchone()
-    return row["id"] if row else None
 
 
 def set_admin(player_id: int, is_admin: bool) -> None:
@@ -249,12 +319,70 @@ def admin_count() -> int:
     return row["n"]
 
 
-def set_password(player_id: int, password_hash: str) -> None:
+def set_forced_link(player_id: int, email: str) -> str | None:
+    """Admin "force link": tie an unlinked player to the decanID account that signs in with `email`,
+    whatever the player's own email is. An empty email clears a pending link. Returns an error
+    message, or None on success."""
+    key = norm(email)
     with connect() as conn:
-        conn.execute(
-            "UPDATE players SET password_hash = ?, confirm_token = NULL WHERE id = ?",
-            (password_hash, player_id),
-        )
+        row = conn.execute("SELECT oidc_subject FROM players WHERE id = ?", (player_id,)).fetchone()
+        if row is None:
+            return "Player not found."
+        if row["oidc_subject"] is not None:
+            return "This player is already linked to a decanID account."
+        if key:
+            if "@" not in key:
+                return "Enter the email address of the decanID account."
+            taken = conn.execute(
+                "SELECT id FROM players WHERE link_email_key = ? AND id != ?", (key, player_id)
+            ).fetchone()
+            if taken is not None:
+                return "Another player is already waiting to be linked to that decanID email."
+        conn.execute("UPDATE players SET link_email_key = ? WHERE id = ?", (key or None, player_id))
+    return None
+
+
+def sso_player(issuer: str, subject: str, email: str, names: tuple[str, str], is_admin: bool) -> int | None:
+    """The player for a decanID identity, or None if it can't be tied to one yet.
+
+    A known (issuer, subject) signs in as before. A first sign-in links the existing player
+    with the same email, or creates one when nobody has that email. The caller must only pass
+    an email decanID has verified, since the link is made on the strength of it. Admin
+    rights follow decanID's group on every sign-in."""
+    email_key = norm(email)
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT id FROM players WHERE oidc_issuer = ? AND oidc_subject = ?", (issuer, subject)
+        ).fetchone()
+        if row is None and email_key:
+            # A forced link set by an admin wins over matching on the player's own email.
+            row = conn.execute(
+                "SELECT id, oidc_subject FROM players WHERE link_email_key = ? AND oidc_subject IS NULL",
+                (email_key,),
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT id, oidc_subject FROM players WHERE email_key = ?", (email_key,)
+                ).fetchone()
+            if row is not None and row["oidc_subject"] is not None:
+                return None  # that email already belongs to a different decanID account
+            if row is not None:
+                conn.execute(
+                    "UPDATE players SET oidc_issuer = ?, oidc_subject = ?, link_email_key = NULL WHERE id = ?",
+                    (issuer, subject, row["id"]),
+                )
+        if row is None:
+            if not email_key:
+                return None
+            first, last = names
+            cur = conn.execute(
+                "INSERT INTO players (first_name, last_name, email, first_key, last_key, email_key,"
+                " oidc_issuer, oidc_subject) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (first, last, email.strip(), norm(first), norm(last), email_key, issuer, subject),
+            )
+            row = {"id": cur.lastrowid}
+        conn.execute("UPDATE players SET is_admin = ? WHERE id = ?", (int(is_admin), row["id"]))
+        return row["id"]
 
 
 def delete_player(player_id: int) -> None:
@@ -410,7 +538,7 @@ def load_added_games() -> list[dict]:
     """Games added from BoardGameGeek search (not defined in code)."""
     with connect() as conn:
         rows = conn.execute(
-            "SELECT key, name, bgg_id, year, designers, thumbnail FROM games ORDER BY name"
+            "SELECT key, name, bgg_id, year, designers, thumbnail, synced_at FROM games ORDER BY name"
         ).fetchall()
     return [
         {**dict(r), "designers": json.loads(r["designers"])} for r in rows
@@ -419,12 +547,107 @@ def load_added_games() -> list[dict]:
 
 def save_added_game(key: str, name: str, bgg_id: int, year: str | None,
                     designers: list[str], thumbnail: str | None) -> None:
+    """Add a game, or refresh an existing one's cached BGG details. Either way, stamps synced_at."""
     with connect() as conn:
         conn.execute(
-            "INSERT OR REPLACE INTO games (key, name, bgg_id, year, designers, thumbnail) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            """INSERT INTO games (key, name, bgg_id, year, designers, thumbnail, synced_at)
+               VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+               ON CONFLICT(key) DO UPDATE SET
+                   name = excluded.name, bgg_id = excluded.bgg_id, year = excluded.year,
+                   designers = excluded.designers, thumbnail = excluded.thumbnail,
+                   synced_at = excluded.synced_at""",
             (key, name, bgg_id, year, json.dumps(designers), thumbnail),
         )
+
+
+def delete_added_game(key: str) -> None:
+    """Remove a BGG-added game. Its matches are untouched: they key off this same string,
+    so re-adding the same BGG game (same key) relinks them automatically."""
+    with connect() as conn:
+        conn.execute("DELETE FROM games WHERE key = ?", (key,))
+
+
+# ---- custom game template fields ------------------------------------------
+
+def _game_field(row) -> dict:
+    return {
+        "id": row["id"],
+        "game_key": row["game_key"],
+        "scope": row["scope"],
+        "name": row["name"],
+        "label": row["label"],
+        "kind": row["kind"],
+        "options": json.loads(row["options"]),
+        "required": bool(row["required"]),
+        "position": row["position"],
+    }
+
+
+def list_game_fields(game_key: str, scope: str | None = None) -> list[dict]:
+    sql = "SELECT * FROM game_fields WHERE game_key = ?"
+    args: list = [game_key]
+    if scope is not None:
+        sql += " AND scope = ?"
+        args.append(scope)
+    sql += " ORDER BY position, id"
+    with connect() as conn:
+        rows = conn.execute(sql, args).fetchall()
+    return [_game_field(r) for r in rows]
+
+
+def get_game_field(field_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM game_fields WHERE id = ?", (field_id,)).fetchone()
+    return _game_field(row) if row else None
+
+
+def save_game_field(
+    game_key: str, scope: str, name: str, label: str, kind: str,
+    options: list[str], required: bool, field_id: int | None = None,
+) -> int:
+    with connect() as conn:
+        if field_id is None:
+            position = conn.execute(
+                "SELECT COALESCE(MAX(position), -1) + 1 AS n FROM game_fields "
+                "WHERE game_key = ? AND scope = ?",
+                (game_key, scope),
+            ).fetchone()["n"]
+            cur = conn.execute(
+                """INSERT INTO game_fields (game_key, scope, name, label, kind, options, required, position)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (game_key, scope, name, label, kind, json.dumps(options), int(required), position),
+            )
+            return cur.lastrowid
+        conn.execute(
+            """UPDATE game_fields SET name = ?, label = ?, kind = ?, options = ?, required = ?
+               WHERE id = ?""",
+            (name, label, kind, json.dumps(options), int(required), field_id),
+        )
+    return field_id
+
+
+def delete_game_field(field_id: int) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM game_fields WHERE id = ?", (field_id,))
+
+
+def move_game_field(field_id: int, direction: str) -> None:
+    """Swap position with the previous (direction='up') or next ('down') field in its scope."""
+    with connect() as conn:
+        field = conn.execute("SELECT * FROM game_fields WHERE id = ?", (field_id,)).fetchone()
+        if field is None:
+            return
+        op = "<" if direction == "up" else ">"
+        order = "DESC" if direction == "up" else "ASC"
+        neighbor = conn.execute(
+            f"""SELECT * FROM game_fields WHERE game_key = ? AND scope = ? AND position {op} ?
+                ORDER BY position {order} LIMIT 1""",
+            (field["game_key"], field["scope"], field["position"]),
+        ).fetchone()
+        if neighbor is None:
+            return
+        conn.execute("UPDATE game_fields SET position = ? WHERE id = ?", (neighbor["position"], field["id"]))
+        conn.execute("UPDATE game_fields SET position = ? WHERE id = ?", (field["position"], neighbor["id"]))
 
 
 def get_setting(key: str) -> str | None:
@@ -531,8 +754,18 @@ def load_matches(
                     }
                 )
 
+        orbit = {}
+        if ids:
+            orbit = {
+                o["match_id"]: json.loads(o["data"])
+                for o in conn.execute(
+                    f"SELECT match_id, data FROM orbit_matches WHERE match_id IN ({placeholders})", ids
+                )
+            }
+
     return [
         {
+            "orbit": orbit.get(r["id"]),
             "id": r["id"],
             "game": r["game"],
             "played_on": r["played_on"],
@@ -545,3 +778,194 @@ def load_matches(
         }
         for r in rows
     ]
+
+
+# ---- planning --------------------------------------------------------------
+
+def _plan(row) -> dict:
+    return {
+        "id": row["id"],
+        "owner_id": row["owner_id"],
+        "game": row["game"],
+        "planned_on": row["planned_on"],
+        "planned_at": row["planned_at"],
+        "notes": row["notes"],
+        "chores": json.loads(row["chores"]),
+        "food": json.loads(row["food"]),
+    }
+
+
+def list_plans(viewer_id: int, is_admin: bool) -> list[dict]:
+    """Plans visible to this viewer: everything for an admin, otherwise only plans
+    they own or were invited to — a plan is invisible to anyone else."""
+    with connect() as conn:
+        if is_admin:
+            rows = conn.execute(
+                "SELECT * FROM plans ORDER BY planned_on DESC, id DESC"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT DISTINCT p.* FROM plans p
+                   LEFT JOIN plan_players pp ON pp.plan_id = p.id AND pp.player_id = ?
+                   WHERE p.owner_id = ? OR pp.invited = 1
+                   ORDER BY p.planned_on DESC, p.id DESC""",
+                (viewer_id, viewer_id),
+            ).fetchall()
+    return [_plan(r) for r in rows]
+
+
+def get_plan(plan_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone()
+    return _plan(row) if row else None
+
+
+def plan_roster(plan_id: int) -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute(
+            """SELECT pl.id AS player_id, pl.first_name, pl.last_name, pl.nickname,
+                      pp.invited, pp.confirmed
+               FROM plan_players pp JOIN players pl ON pl.id = pp.player_id
+               WHERE pp.plan_id = ? ORDER BY pl.first_key, pl.last_key, pl.nick_key""",
+            (plan_id,),
+        ).fetchall()
+    return [
+        {
+            "player_id": r["player_id"],
+            "display": display_name(r["first_name"], r["last_name"], r["nickname"]),
+            "invited": bool(r["invited"]),
+            "confirmed": bool(r["confirmed"]),
+        }
+        for r in rows
+    ]
+
+
+def is_invited(plan_id: int, player_id: int) -> bool:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT invited FROM plan_players WHERE plan_id = ? AND player_id = ?",
+            (plan_id, player_id),
+        ).fetchone()
+    return bool(row and row["invited"])
+
+
+def save_plan(
+    owner_id: int,
+    game: str,
+    planned_on: str,
+    planned_at: str | None,
+    notes: str,
+    chores: list[dict],
+    food: list[dict],
+    invited_ids: list[int],
+    plan_id: int | None = None,
+) -> int:
+    """Create or update a plan's details and its invited roster. Players kept on the
+    roster keep whatever confirmation they already had; anyone dropped loses it too,
+    since a dropped invite means they were never asked for this round."""
+    with connect() as conn:
+        if plan_id is None:
+            cur = conn.execute(
+                """INSERT INTO plans (owner_id, game, planned_on, planned_at, notes, chores, food)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (owner_id, game, planned_on, planned_at, notes, json.dumps(chores), json.dumps(food)),
+            )
+            plan_id = cur.lastrowid
+        else:
+            conn.execute(
+                """UPDATE plans SET game = ?, planned_on = ?, planned_at = ?, notes = ?,
+                       chores = ?, food = ? WHERE id = ?""",
+                (game, planned_on, planned_at, notes, json.dumps(chores), json.dumps(food), plan_id),
+            )
+        existing = {
+            r["player_id"]: r["confirmed"]
+            for r in conn.execute(
+                "SELECT player_id, confirmed FROM plan_players WHERE plan_id = ?", (plan_id,)
+            ).fetchall()
+        }
+        conn.execute("DELETE FROM plan_players WHERE plan_id = ?", (plan_id,))
+        conn.executemany(
+            "INSERT INTO plan_players (plan_id, player_id, invited, confirmed) VALUES (?, ?, 1, ?)",
+            [(plan_id, pid, existing.get(pid, 0)) for pid in invited_ids],
+        )
+    return plan_id
+
+
+def plan_access_ids(plan_id: int) -> list[int]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT player_id FROM plan_access WHERE plan_id = ?", (plan_id,)
+        ).fetchall()
+    return [r["player_id"] for r in rows]
+
+
+def has_plan_access(plan_id: int, player_id: int) -> bool:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM plan_access WHERE plan_id = ? AND player_id = ?", (plan_id, player_id)
+        ).fetchone()
+    return row is not None
+
+
+def set_plan_access(plan_id: int, player_ids: list[int]) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM plan_access WHERE plan_id = ?", (plan_id,))
+        conn.executemany(
+            "INSERT INTO plan_access (plan_id, player_id) VALUES (?, ?)",
+            [(plan_id, pid) for pid in set(player_ids)],
+        )
+
+
+def set_confirmed(plan_id: int, player_id: int, confirmed: bool) -> None:
+    with connect() as conn:
+        conn.execute(
+            "UPDATE plan_players SET confirmed = ? WHERE plan_id = ? AND player_id = ?",
+            (int(confirmed), plan_id, player_id),
+        )
+
+
+def clone_plan(plan_id: int, owner_id: int) -> int | None:
+    """Copy a plan's game, roster, chores and food for a future game night. The date is
+    left blank (the new plan needs its own) and every confirmation resets to pending."""
+    plan = get_plan(plan_id)
+    if plan is None:
+        return None
+    invited_ids = [r["player_id"] for r in plan_roster(plan_id) if r["invited"]]
+    with connect() as conn:
+        cur = conn.execute(
+            """INSERT INTO plans (owner_id, game, planned_on, planned_at, notes, chores, food)
+               VALUES (?, ?, '', NULL, ?, ?, ?)""",
+            (owner_id, plan["game"], plan["notes"], json.dumps(plan["chores"]), json.dumps(plan["food"])),
+        )
+        new_id = cur.lastrowid
+        conn.executemany(
+            "INSERT INTO plan_players (plan_id, player_id, invited, confirmed) VALUES (?, ?, 1, 0)",
+            [(new_id, pid) for pid in invited_ids],
+        )
+        conn.executemany(
+            "INSERT INTO plan_access (plan_id, player_id) VALUES (?, ?)",
+            [(new_id, pid) for pid in plan_access_ids(plan_id)],
+        )
+    return new_id
+
+
+def delete_plan(plan_id: int) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM plans WHERE id = ?", (plan_id,))
+
+
+def orbit_match_id(orbit_game_id: str) -> int | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT match_id FROM orbit_matches WHERE orbit_game_id = ?", (orbit_game_id,)
+        ).fetchone()
+    return row["match_id"] if row else None
+
+
+def save_orbit_data(match_id: int, orbit_game_id: str, data: dict) -> None:
+    with connect() as conn:
+        conn.execute(
+            """INSERT INTO orbit_matches (match_id, orbit_game_id, data) VALUES (?, ?, ?)
+               ON CONFLICT(orbit_game_id) DO UPDATE SET data = excluded.data, imported_at = datetime('now')""",
+            (match_id, orbit_game_id, json.dumps(data)),
+        )

@@ -8,6 +8,7 @@ None. Game Stats is small enough that the how-to guides cover everything.
 ## How-to guides
 - [How to run Game Stats](how-to/run-game-stats.md)
 - [How to add a new game](how-to/add-a-game.md)
+- [How to sign in with decanID](how-to/sign-in-with-decanid.md)
 - [How to deploy behind the shared Decan Cloud ingress](how-to/deploy-behind-shared-ingress.md)
 
 ## Reference

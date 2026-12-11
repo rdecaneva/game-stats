@@ -16,12 +16,9 @@ class MagicTheGathering(Game):
     key = "mtg"
     name = "Magic: The Gathering"
     max_players = 6
-    match_fields = (
-        Field("format", "Format", "select", FORMATS, required=True),
-        Field("turns", "Turns", "number"),
-        Field("notes", "Notes", "textarea"),
-    )
-    player_fields = (Field("deck", "Deck"),)
+    # Format/Turns/Notes/Deck used to be hardcoded here. They're seeded into the database
+    # as ordinary per-game fields on first startup (see games/__init__.py:seed_default_fields)
+    # so admins can edit or remove them from the match form, same as any other field.
 
     def summary(self, matches):
         turns = [m["details"]["turns"] for m in matches if "turns" in m["details"]]

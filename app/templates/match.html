@@ -48,4 +48,38 @@
     </table>
   </div>
 </section>
+
+{% if match.orbit %}
+{% set o = match.orbit %}
+<section class="card">
+  <h2>Orbit statistics</h2>
+  {% if o.game %}
+  <p class="muted small">
+    {% if o.rounds %}{{ o.rounds }} rounds{% endif %}{% if o.target %} · {{ o.target }} VP target{% endif %}
+    {% if o.game.mostPickedCard %} · most picked card: {{ o.game.mostPickedCard.name }} ({{ o.game.mostPickedCard.times }}){% endif %}
+    {% if o.game.leadChanges is not none %} · {{ o.game.leadChanges }} lead change{{ '' if o.game.leadChanges == 1 else 's' }}{% endif %}
+  </p>
+  {% endif %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Player</th><th>Card picks</th><th>Turns</th><th>Passes</th><th>Avg turn</th><th>Speaker</th><th>VP +/−</th><th>VP sources</th><th>Techs</th></tr></thead>
+      <tbody>
+        {% for name, st in o.players.items() %}
+        <tr>
+          <td>{{ name }}</td>
+          <td>{% for card, n in (st.pickNames or {}).items() %}{{ card }}{% if n > 1 %} ×{{ n }}{% endif %}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}</td>
+          <td>{{ st.turns or 0 }}</td>
+          <td>{{ st.passes or 0 }}</td>
+          <td>{{ st.averageTurnLabel or '—' }}</td>
+          <td>{{ st.roundsAsSpeaker or 0 }}</td>
+          <td>+{{ st.vpGained or 0 }} / −{{ st.vpLost or 0 }}</td>
+          <td>{% for src in st.vpBySource or [] %}{{ src.label }} {{ src.points }}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}</td>
+          <td>{{ st.technologiesGained or 0 }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
 {% endblock %}

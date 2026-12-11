@@ -1,14 +1,17 @@
+import base64
 import hashlib
 import hmac
+import json
 import os
 import secrets
+import time
 from pathlib import Path
 
 from . import db
 
-COOKIE = "game_stats_session"
-MIN_PASSWORD = 8
-_SCRYPT = {"n": 2**14, "r": 8, "p": 1}
+# Renamed when decanID replaced passwords, so old password-login cookies stop working.
+COOKIE = "game_stats_sso_session"
+FLOW_COOKIE = "game_stats_sso_flow"
 
 
 def _secret() -> bytes:
@@ -40,13 +43,20 @@ def read_session(value: str | None) -> int | None:
     return int(raw)
 
 
-def hash_password(password: str) -> str:
-    salt = secrets.token_bytes(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt, **_SCRYPT)
-    return f"{salt.hex()}${digest.hex()}"
+def sign_blob(data: dict, ttl: int) -> str:
+    """A short-lived signed JSON value, used for the in-flight sign-in (state, nonce, verifier)."""
+    body = base64.urlsafe_b64encode(json.dumps({**data, "exp": int(time.time()) + ttl}).encode()).decode()
+    return f"{body}.{hmac.new(_secret(), body.encode(), hashlib.sha256).hexdigest()}"
 
 
-def verify_password(password: str, stored: str) -> bool:
-    salt_hex, digest_hex = stored.split("$", 1)
-    digest = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt_hex), **_SCRYPT)
-    return hmac.compare_digest(digest.hex(), digest_hex)
+def read_blob(value: str | None) -> dict | None:
+    if not value or "." not in value:
+        return None
+    body, sig = value.rsplit(".", 1)
+    if not hmac.compare_digest(sig, hmac.new(_secret(), body.encode(), hashlib.sha256).hexdigest()):
+        return None
+    try:
+        data = json.loads(base64.urlsafe_b64decode(body.encode()))
+    except ValueError:
+        return None
+    return data if data.get("exp", 0) >= time.time() else None

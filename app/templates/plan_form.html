@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% from "_fields.html" import table_field %}
+{% block title %}{{ title }} · Game Stats{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ title }}</h1>
+  <div class="page-head-actions">
+    <div class="dropdown" data-dropdown>
+      <button type="button" class="btn btn-square">Permissions</button>
+      <div class="dropdown-menu dropdown-panel" hidden>
+        <span class="field-label">Who can view this page</span>
+        <span class="muted small">The owner and admins can always see it. Invited players can too — this adds anyone else.</span>
+        {% for p in players %}
+        <label class="check">
+          <input type="checkbox" name="access" value="{{ p.id }}" form="plan-form"
+                 {% if p.id in access_ids %}checked{% endif %}>
+          <span>{{ p.display }}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+    <a class="muted" href="/planning">Cancel</a>
+  </div>
+</div>
+
+{% if errors %}
+<div class="alert" role="alert">
+  <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<form method="post" action="{{ action }}" id="plan-form" class="card form">
+  <label class="field">
+    <span class="field-label">Game <span class="req">*</span></span>
+    <select name="game" required>
+      <option value="">—</option>
+      {% for key, g in games.items() %}
+      <option value="{{ key }}" {% if values.get('game') == key %}selected{% endif %}>{{ g.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="field">
+    <span class="field-label">Date <span class="req">*</span></span>
+    <input type="date" name="planned_on" value="{{ values.get('planned_on') or '' }}" required>
+  </label>
+  <label class="field">
+    <span class="field-label">Time</span>
+    <input type="time" name="planned_at" value="{{ values.get('planned_at') or '' }}">
+  </label>
+  <label class="field">
+    <span class="field-label">Notes</span>
+    <textarea name="notes" rows="3">{{ values.get('notes') or '' }}</textarea>
+  </label>
+
+  <div class="field" data-roster-field>
+    <span class="field-label">Players</span>
+    <div class="table-wrap">
+      <table class="mini-table">
+        <thead><tr><th>Player</th><th></th></tr></thead>
+        <tbody data-roster-body>
+          {% for name in (invited_names or [None]) %}
+          <tr>
+            <td>
+              <input type="text" name="invited_name" value="{{ name or '' }}"
+                     list="roster-players" autocomplete="off" placeholder="Player name">
+            </td>
+            <td><button type="button" class="btn btn-small row-remove" data-roster-remove>&times;</button></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <button type="button" class="btn btn-small" data-roster-add>+ Add player</button>
+    <span class="muted small">Invited players can see this page and confirm their own spot.</span>
+  </div>
+
+  <datalist id="roster-players">
+    {% for p in players %}<option value="{{ p.display }}">{% endfor %}
+  </datalist>
+
+  {{ table_field({"name": "chores", "label": "Chores", "options": ["Chore", "Who"], "required": False},
+                 values.get('chores')|fromjson if values.get('chores') else None) }}
+  {{ table_field({"name": "food", "label": "Food", "options": ["Item"], "required": False},
+                 values.get('food')|fromjson if values.get('food') else None) }}
+
+  <button type="submit" class="btn btn-primary btn-block">Save plan</button>
+</form>
+{% endblock %}

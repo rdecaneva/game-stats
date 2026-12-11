@@ -12,6 +12,12 @@
     <span class="card-title">Players</span>
     <span class="muted">Browse players and stats →</span>
   </a>
+  {% if request.state.player %}
+  <a class="card link-card" href="/planning">
+    <span class="card-title">Planning</span>
+    <span class="muted">Plan who's coming, chores, and food →</span>
+  </a>
+  {% endif %}
   {% if request.state.player and request.state.player.is_admin %}
   <a class="card link-card" href="/locations">
     <span class="card-title">Locations</span>

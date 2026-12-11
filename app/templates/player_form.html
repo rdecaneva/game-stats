@@ -12,22 +12,19 @@
 </div>
 {% endif %}
 
+{% if request.state.player and request.state.player.is_admin and values.get('id') and not values.get('has_login') %}
+<form method="post" action="/players/{{ values.id }}/force-link" class="card admin-box">
+  <span class="muted">Not linked to decanID yet. It links automatically when they sign in with an email matching this player's. Or force a link: enter the email on their decanID account and the next verified sign-in with it is tied to this player, even if the emails differ.{% if values.get('link_email') %} <strong>Waiting for {{ values.link_email }}.</strong> Leave blank and save to cancel.{% endif %}</span>
+  <input type="email" name="decanid_email" value="{{ values.get('link_email') or '' }}" placeholder="decanID account email" aria-label="decanID account email">
+  <button class="btn btn-small" type="submit">Force link</button>
+</form>
+{% endif %}
 {% if request.state.player and request.state.player.is_admin and values.get('id') %}
 {% set is_last_admin = values.get('is_admin') and admin_count <= 1 %}
-<form method="post" action="/players/{{ values.id }}/admin" class="card admin-box">
-  <input type="hidden" name="next" value="/players/{{ values.id }}/edit">
-  {% if values.get('is_admin') %}
-  <span class="muted">This player is an admin.</span>
-  <button class="btn btn-small" type="submit" name="make_admin" value="0" {% if is_last_admin %}disabled title="There must always be at least one admin"{% endif %}>Remove admin</button>
-  {% else %}
-  <span class="muted">This player is not an admin.</span>
-  <button class="btn btn-small" type="submit" name="make_admin" value="1">Make admin</button>
-  {% endif %}
-</form>
 <form method="post" action="/players/{{ values.id }}/delete"
       data-confirm="Delete {{ values.display or (values.first_name ~ ' ' ~ values.last_name) }}? Their past matches are kept, but as unlinked guest entries."
       class="card admin-box">
-  <span class="muted">Deleting removes their player profile and login.</span>
+  <span class="muted">Deleting removes their player profile. Their decanID account is not affected.</span>
   <button class="btn btn-danger btn-small" type="submit" {% if is_last_admin %}disabled title="There must always be at least one admin"{% endif %}>Delete player</button>
 </form>
 {% endif %}

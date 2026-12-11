@@ -69,6 +69,16 @@ def search(query: str) -> list[dict]:
     return results
 
 
+def resync(bgg_id: int) -> BggInfo | None:
+    """Force a fresh lookup past fetch's in-process cache, for a game whose details aren't
+    otherwise cached anywhere (see GenericGame, which refreshes its db row instead). Keeps
+    serving the stale cached copy if BGG can't be reached, rather than clearing it to None."""
+    fresh = fetch.__wrapped__(bgg_id)
+    if fresh is not None:
+        fetch.cache_clear()
+    return fresh
+
+
 @lru_cache(maxsize=64)
 def fetch(bgg_id: int) -> BggInfo | None:
     root = _get(API_URL.format(id=bgg_id))

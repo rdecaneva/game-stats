@@ -18,18 +18,26 @@
       <a href="/games">Games</a>
       <a href="/players">Players</a>
       {% if request.state.player %}
+      <a href="/planning">Planning</a>
       {% if request.state.player.is_admin %}
       <a href="/locations">Locations</a>
-      <a href="/admin">Admin</a>
       {% endif %}
-      <a href="/players/{{ request.state.player.id }}/edit" class="avatar" title="My details">
-        {{ (request.state.player.first_name[:1] ~ request.state.player.last_name[:1])|upper }}
-      </a>
-      <form method="post" action="/logout" class="inline-form">
-        <button class="link-btn" type="submit">Log out</button>
-      </form>
+      <div class="dropdown" data-dropdown>
+        <button type="button" class="avatar" aria-haspopup="true" aria-expanded="false" title="Account menu">
+          {{ (request.state.player.first_name[:1] ~ request.state.player.last_name[:1])|upper }}
+        </button>
+        <div class="dropdown-menu" hidden>
+          <a href="/players/{{ request.state.player.id }}/edit">My details</a>
+          {% if request.state.player.is_admin %}
+          <a href="/admin">Admin</a>
+          {% endif %}
+          <form method="post" action="/logout" class="inline-form">
+            <button class="link-btn dropdown-item" type="submit">Sign out</button>
+          </form>
+        </div>
+      </div>
       {% else %}
-      <a href="/login">Log in</a>
+      <a href="/auth/login">Sign in</a>
       {% endif %}
     </nav>
   </header>
@@ -37,6 +45,7 @@
   <main class="container">
     {% block content %}{% endblock %}
   </main>
+  <footer class="app-version" aria-label="App version">v{{ app_version }}</footer>
 
   <div id="confirm-modal" class="modal-overlay" hidden>
     <div class="modal card">
@@ -54,10 +63,12 @@
       var okBtn = document.getElementById('confirm-ok');
       var cancelBtn = document.getElementById('confirm-cancel');
       var pendingForm = null;
+      var pendingAction = null;
 
       function close() {
         modal.hidden = true;
         pendingForm = null;
+        pendingAction = null;
       }
 
       document.addEventListener('submit', function (e) {
@@ -70,10 +81,26 @@
         }
       });
 
+      // For actions that can't be a real <form> (e.g. nested inside another form,
+      // which HTML forbids): a plain button posts via fetch instead of submitting.
+      document.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-confirm-action]');
+        if (btn) {
+          pendingAction = btn.getAttribute('data-action');
+          message.textContent = btn.getAttribute('data-confirm');
+          modal.hidden = false;
+        }
+      });
+
       okBtn.addEventListener('click', function () {
         var form = pendingForm;
+        var action = pendingAction;
         close();
         if (form) form.submit();
+        else if (action) {
+          fetch(action, { method: 'POST', headers: { 'X-Requested-With': 'fetch' } })
+            .then(function () { window.location.reload(); });
+        }
       });
       cancelBtn.addEventListener('click', close);
       modal.addEventListener('click', function (e) {
@@ -81,6 +108,103 @@
       });
       document.addEventListener('keydown', function (e) {
         if (e.key === 'Escape' && !modal.hidden) close();
+      });
+    })();
+
+    (function () {
+      var dropdowns = Array.prototype.slice.call(document.querySelectorAll('[data-dropdown]'));
+
+      function setOpen(dropdown, open) {
+        var menu = dropdown.querySelector('.dropdown-menu');
+        var toggle = dropdown.querySelector('button');
+        menu.hidden = !open;
+        toggle.setAttribute('aria-expanded', String(open));
+      }
+
+      dropdowns.forEach(function (dropdown) {
+        dropdown.querySelector('button').addEventListener('click', function (e) {
+          e.stopPropagation();
+          var open = dropdown.querySelector('.dropdown-menu').hidden;
+          dropdowns.forEach(function (d) { setOpen(d, false); });
+          setOpen(dropdown, open);
+        });
+      });
+
+      document.addEventListener('click', function (e) {
+        dropdowns.forEach(function (dropdown) {
+          if (!dropdown.contains(e.target)) setOpen(dropdown, false);
+        });
+      });
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') dropdowns.forEach(function (d) { setOpen(d, false); });
+      });
+    })();
+
+    // Roster picker: add/remove rows of a player name textbox (list= gives it the
+    // dropdown arrow and suggestions). Each <input name="invited_name"> submits like
+    // a checkbox would — multiple same-named fields — so no serialization into a
+    // hidden input is needed, unlike the table fields below.
+    (function () {
+      var fields = Array.prototype.slice.call(document.querySelectorAll('[data-roster-field]'));
+      if (!fields.length) return;
+
+      fields.forEach(function (field) {
+        field.querySelector('[data-roster-add]').addEventListener('click', function () {
+          var body = field.querySelector('[data-roster-body]');
+          var row = body.querySelector('tr').cloneNode(true);
+          row.querySelector('input').value = '';
+          body.appendChild(row);
+        });
+        field.addEventListener('click', function (e) {
+          if (!e.target.closest('[data-roster-remove]')) return;
+          var body = field.querySelector('[data-roster-body]');
+          var row = e.target.closest('tr');
+          if (body.querySelectorAll('tr').length > 1) row.remove();
+          else row.querySelector('input').value = '';
+        });
+      });
+    })();
+
+    // Table fields: repeatable rows, serialized into a hidden JSON input on submit.
+    (function () {
+      var fields = Array.prototype.slice.call(document.querySelectorAll('[data-table-field]'));
+      if (!fields.length) return;
+
+      function rowTemplate(field) {
+        var body = field.querySelector('[data-table-body]');
+        var row = body.querySelector('tr').cloneNode(true);
+        row.querySelectorAll('input').forEach(function (input) { input.value = ''; });
+        return row;
+      }
+
+      function serialize(field) {
+        var body = field.querySelector('[data-table-body]');
+        var hidden = field.querySelector('[data-table-value]');
+        var rows = Array.prototype.slice.call(body.querySelectorAll('tr')).map(function (tr) {
+          var row = {};
+          tr.querySelectorAll('input[data-col]').forEach(function (input) {
+            row[input.getAttribute('data-col')] = input.value;
+          });
+          return row;
+        });
+        hidden.value = JSON.stringify(rows);
+      }
+
+      fields.forEach(function (field) {
+        field.querySelector('[data-table-add]').addEventListener('click', function () {
+          field.querySelector('[data-table-body]').appendChild(rowTemplate(field));
+        });
+        field.addEventListener('click', function (e) {
+          if (!e.target.closest('[data-table-remove]')) return;
+          var body = field.querySelector('[data-table-body]');
+          var row = e.target.closest('tr');
+          if (body.querySelectorAll('tr').length > 1) row.remove();
+          else row.querySelectorAll('input').forEach(function (input) { input.value = ''; });
+        });
+      });
+
+      document.addEventListener('submit', function (e) {
+        if (e.target.tagName === 'FORM') fields.forEach(serialize);
       });
     })();
   </script>

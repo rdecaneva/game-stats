@@ -5,10 +5,13 @@ from .base import Game
 class GenericGame(Game):
     """A game added from BoardGameGeek search. Uses the default match form and stats."""
 
+    is_bgg_managed = True
+
     def __init__(self, row: dict):
         self.key = row["key"]
         self.name = row["name"]
         self.bgg_id = row["bgg_id"]
+        self.synced_at = row["synced_at"]
         self._info = bgg.BggInfo(
             thumbnail=row["thumbnail"],
             year=row["year"],

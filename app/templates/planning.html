@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Planning · Game Stats{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Planning</h1>
+  <a class="btn btn-primary" href="/planning/new">+ New plan</a>
+</div>
+
+{% if plans %}
+<ul class="match-list">
+  {% for p in plans %}
+  <li class="match">
+    <a href="/planning/{{ p.id }}"><strong>{{ p.game_name }}</strong></a>
+    <span class="muted">{{ p.planned_on }}{% if p.planned_at %} at {{ p.planned_at }}{% endif %}</span>
+    <span class="tag">{{ p.confirmed_count }}/{{ p.invited_count }} confirmed</span>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="muted">No plans yet. Start one for your next game night — only you, admins, and anyone you invite will see it.</p>
+{% endif %}
+{% endblock %}

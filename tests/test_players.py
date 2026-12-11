@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import db
+from .conftest import sign_in
 from app.db import display_name, norm
 from app.main import app
 
@@ -71,33 +72,6 @@ def test_contact_details_shown_when_player_opts_in(client):
     assert "ryan@example.com" in client.get("/players/1").text
 
 
-def test_login_flow_reveals_own_details(client):
-    create(client)
-    r = client.post("/players/1/login-link", follow_redirects=False)
-    token = r.headers["location"].rsplit("/", 1)[1]
-
-    r = client.post(
-        f"/confirm/{token}",
-        data={"password": "correct horse", "confirm": "correct horse"},
-        follow_redirects=False,
-    )
-    assert r.status_code == 303
-    assert "ryan@example.com" in client.get("/players/1").text
-
-    client.post("/logout")
-    assert "ryan@example.com" not in client.get("/players/1").text
-
-
-def test_login_rejects_wrong_password(client):
-    create(client)
-    token = client.post("/players/1/login-link", follow_redirects=False).headers["location"].rsplit("/", 1)[1]
-    client.post(f"/confirm/{token}", data={"password": "correct horse", "confirm": "correct horse"})
-    client.post("/logout")
-
-    r = client.post("/login", data={"email": "ryan@example.com", "password": "nope"})
-    assert r.status_code == 401
-
-
 def test_match_is_recorded_against_player_record(client):
     create(client)
     create(client, first_name="Sam", last_name="Lee", email="sam@example.com")
@@ -156,11 +130,9 @@ def test_player_page_shows_record_across_games(client):
     assert "Magic: The Gathering" in r.text
 
 
-def login_as(client, player_id, email, password="correct horse"):
-    token = client.post(f"/players/{player_id}/login-link", follow_redirects=False).headers["location"].rsplit("/", 1)[1]
-    client.post(f"/confirm/{token}", data={"password": password, "confirm": password})
-    client.post("/logout")
-    client.post("/login", data={"email": email, "password": password})
+def login_as(client, player_id, email=None, password=None):
+    client.cookies.clear()
+    sign_in(client, player_id)
 
 
 def test_edit_form_requires_login(client):
@@ -193,8 +165,6 @@ def test_admin_can_edit_anyone_and_sees_private_details(client):
     login_as(client, 1, "ryan@example.com")
     with db.connect() as conn:
         conn.execute("UPDATE players SET is_admin = 1 WHERE id = 1")
-    client.post("/logout")
-    client.post("/login", data={"email": "ryan@example.com", "password": "correct horse"})
 
     assert "sam@example.com" in client.get("/players/2").text
     assert client.get("/players/2/edit").status_code == 200
@@ -209,45 +179,6 @@ def make_admin_session(client):
     login_as(client, 1, "ryan@example.com")
     with db.connect() as conn:
         conn.execute("UPDATE players SET is_admin = 1 WHERE id = 1")
-    client.post("/logout")
-    client.post("/login", data={"email": "ryan@example.com", "password": "correct horse"})
-
-
-def test_admin_can_make_another_player_admin(client):
-    make_admin_session(client)
-    r = client.post("/players/2/admin", data={"make_admin": "1", "next": "/players"}, follow_redirects=False)
-    assert r.status_code == 303
-    assert r.headers["location"] == "/players"
-    assert db.get_player(2)["is_admin"] is True
-    assert "Remove admin" in client.get("/players").text
-
-
-def test_admin_can_remove_another_admin(client):
-    make_admin_session(client)
-    client.post("/players/2/admin", data={"make_admin": "1"})
-    client.post("/players/2/admin", data={"make_admin": "0"})
-    assert db.get_player(2)["is_admin"] is False
-
-
-def test_admin_cannot_remove_own_rights(client):
-    make_admin_session(client)
-    r = client.post("/players/1/admin", data={"make_admin": "0"})
-    assert r.status_code == 422
-    assert db.get_player(1)["is_admin"] is True
-
-
-def test_non_admin_cannot_change_admin_rights(client):
-    create(client)
-    create(client, first_name="Sam", last_name="Lee", email="sam@example.com")
-    login_as(client, 2, "sam@example.com")
-    assert client.post("/players/1/admin", data={"make_admin": "1"}).status_code == 403
-    assert db.get_player(1)["is_admin"] is False
-
-
-def test_admin_toggle_ignores_offsite_redirect(client):
-    make_admin_session(client)
-    r = client.post("/players/2/admin", data={"make_admin": "1", "next": "https://evil.example"}, follow_redirects=False)
-    assert r.headers["location"] == "/players/2"
 
 
 def test_non_admin_cannot_delete_a_player(client):
@@ -277,7 +208,7 @@ def test_admin_can_delete_a_player_and_their_matches_keep_the_name(client):
 
 def test_deleting_your_own_account_logs_you_out(client):
     make_admin_session(client)
-    client.post("/players/2/admin", data={"make_admin": "1"})  # a second admin, so player 1 isn't the last one
+    db.set_admin(2, True)  # a second admin, so player 1 isn't the last one
     client.post("/players/1/delete")
     assert client.get("/players/1/edit", follow_redirects=False).status_code == 401
 
@@ -291,6 +222,115 @@ def test_cannot_delete_the_last_admin(client):
 
 
 
-def test_edit_page_shows_admin_button_to_admins(client):
-    make_admin_session(client)
-    assert "Make admin" in client.get("/players/2/edit").text
+
+
+# ---- decanID sign-in -------------------------------------------------------
+
+ISS = "https://sso.example/application/o/game-stats/"
+
+
+def test_first_sso_sign_in_links_the_player_with_the_same_email(client):
+    create(client)
+    pid = db.sso_player(ISS, "sub-1", "ryan@example.com", ("Ryan", "de'Caneva"), False)
+    assert pid == 1
+    assert db.get_player(1)["has_login"] is True
+    # Later sign-ins find the player by subject, even if the email has since changed.
+    assert db.sso_player(ISS, "sub-1", "new@example.com", ("X", "Y"), False) == 1
+
+
+def test_sso_creates_a_player_for_a_new_verified_email(client):
+    pid = db.sso_player(ISS, "sub-2", "fresh@example.com", ("Fresh", "Face"), False)
+    assert db.get_player(pid)["display"] == "Fresh Face"
+
+
+def test_sso_refuses_an_email_already_tied_to_another_identity(client):
+    create(client)
+    db.sso_player(ISS, "sub-1", "ryan@example.com", ("Ryan", "de'Caneva"), False)
+    assert db.sso_player(ISS, "sub-other", "ryan@example.com", ("Ryan", "Imposter"), False) is None
+
+
+def test_sso_without_a_verified_email_cannot_link_or_create(client):
+    create(client)
+    assert db.sso_player(ISS, "sub-3", "", ("Ryan", "de'Caneva"), False) is None
+
+
+def test_admin_rights_follow_the_group_on_each_sign_in(client):
+    create(client)
+    db.sso_player(ISS, "sub-1", "ryan@example.com", ("Ryan", "de'Caneva"), True)
+    assert db.get_player(1)["is_admin"] is True
+    db.sso_player(ISS, "sub-1", "ryan@example.com", ("Ryan", "de'Caneva"), False)
+    assert db.get_player(1)["is_admin"] is False
+
+
+def test_unauthenticated_requests_get_the_sign_in_page(client):
+    r = client.get("/games")
+    assert r.status_code == 401
+    assert "/auth/login" in r.text
+
+
+def test_password_login_routes_are_gone(client):
+    create(client)
+    assert client.post("/login", data={"email": "ryan@example.com", "password": "x"}).status_code in (401, 405)
+    assert client.post("/players/1/login-link").status_code == 401
+    assert client.get("/confirm/abc").status_code == 401
+
+
+def test_sign_in_redirects_to_decanid_with_pkce(client, monkeypatch):
+    from app import oidc
+    monkeypatch.setattr(oidc, "discovery", lambda: {"authorization_endpoint": "https://sso.example/authorize"})
+    r = client.get("/auth/login", follow_redirects=False)
+    assert r.status_code == 303
+    loc = r.headers["location"]
+    assert loc.startswith("https://sso.example/authorize?")
+    for part in ("client_id=game-stats", "code_challenge_method=S256", "code_challenge=", "state=", "nonce="):
+        assert part in loc
+
+
+def test_callback_rejects_a_bad_state(client, monkeypatch):
+    from app import oidc
+    monkeypatch.setattr(oidc, "discovery", lambda: {"authorization_endpoint": "https://sso.example/authorize"})
+    client.get("/auth/login", follow_redirects=False)
+    r = client.get("/auth/callback?code=abc&state=wrong", follow_redirects=False)
+    assert r.status_code == 401
+    assert client.get("/games", follow_redirects=False).status_code == 401
+
+
+def test_unlinked_player_gets_decanid_badge_only_after_linking(client):
+    pid = db.create_unlinked_player("Gabe Lin")
+    assert db.get_player(pid)["display"] == "Gabe Lin"
+    login_as(client, pid)
+    assert "tag-decanid" not in client.get("/players").text
+    db.sso_player(ISS, "sub-gabe", "gabe@example.com", ("Gabe", "Lin"), False)
+    # No player has that email, so a new record is made; link the placeholder one by email instead.
+    with db.connect() as conn:
+        conn.execute("UPDATE players SET email = 'g2@example.com', email_key = 'g2@example.com' WHERE id = ?", (pid,))
+    assert db.sso_player(ISS, "sub-g2", "g2@example.com", ("Gabe", "Lin"), False) == pid
+    assert "tag-decanid" in client.get("/players").text
+
+
+def test_plan_roster_adds_unknown_players_instead_of_failing(client):
+    create(client)
+    login_as(client, 1)
+    ids, errors = __import__("app.main", fromlist=["x"])._resolve_invited_names(["Jamie", "Ryan de'Caneva"])
+    assert errors == []
+    assert db.get_player(ids[0])["display"] == "Jamie"
+    assert ids[1] == 1
+
+
+def test_force_link_ties_a_player_to_a_different_decanid_email(client):
+    create(client)
+    assert db.set_forced_link(1, "Other@Example.com") is None
+    assert db.get_player(1)["link_email"] == "other@example.com"
+    assert db.sso_player(ISS, "sub-f", "other@example.com", ("Someone", "Else"), False) == 1
+    player = db.get_player(1)
+    assert player["has_login"] and player["link_email"] is None
+
+
+def test_force_link_rejects_linked_players_and_duplicate_pending_emails(client):
+    create(client)
+    create(client, email="two@example.com")
+    assert db.set_forced_link(1, "x@example.com") is None
+    assert db.set_forced_link(2, "x@example.com") is not None
+    assert db.set_forced_link(1, "") is None and db.get_player(1)["link_email"] is None
+    db.sso_player(ISS, "sub-1", "ryan@example.com", ("Ryan", "de'Caneva"), False)
+    assert db.set_forced_link(1, "y@example.com") is not None
