@@ -192,12 +192,13 @@ def test_score_rows_and_pie_render(client):
     assert "Ann Ax" in svg and "var(--series-1)" in svg
 
 
-def test_win_pie_folds_extra_players_into_other():
-    wins = [(f"P{i}", 10 - i) for i in range(10)]
+def test_win_pie_gives_every_player_their_own_colour():
+    wins = [(f"P{i}", 12 - i) for i in range(12)]
     slots = {name: i for i, (name, _) in enumerate(wins)}
     svg = win_pie(wins, slots)
-    assert "Other" in svg
-    assert "var(--series-9)" not in svg
+    assert "Other" not in svg
+    for i in range(12):
+        assert f"P{i}" in svg and f"var(--series-{i + 1})" in svg
 
 
 def test_empty_charts_show_a_message():

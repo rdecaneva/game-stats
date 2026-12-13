@@ -15,6 +15,8 @@
   /* chart categorical slots (dataviz reference palette, light) */
   --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100;
   --series-5: #e87ba4; --series-6: #008300; --series-7: #4a3aa7; --series-8: #e34948;
+  --series-9: #1aa7c9; --series-10: #9a5b2e; --series-11: #b03fc4; --series-12: #8c9a12;
+  --series-13: #5f7387; --series-14: #6cbf3a; --series-15: #8c2f4a; --series-16: #8fa6e8;
   --series-other: #898781;
   --surface-1: var(--card);
   color-scheme: light dark;
@@ -35,6 +37,8 @@
     /* chart categorical slots (dataviz reference palette, dark) */
     --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500;
     --series-5: #d55181; --series-6: #008300; --series-7: #9085e9; --series-8: #e66767;
+    --series-9: #3cc0de; --series-10: #c98550; --series-11: #cf6be0; --series-12: #b3c33a;
+    --series-13: #8aa0b4; --series-14: #8fd65f; --series-15: #c85a7c; --series-16: #a8bcf2;
     --series-other: #898781;
   }
 }
@@ -53,6 +57,8 @@
     /* chart categorical slots (dataviz reference palette, dark) */
     --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500;
     --series-5: #d55181; --series-6: #008300; --series-7: #9085e9; --series-8: #e66767;
+    --series-9: #3cc0de; --series-10: #c98550; --series-11: #cf6be0; --series-12: #b3c33a;
+    --series-13: #8aa0b4; --series-14: #8fd65f; --series-15: #c85a7c; --series-16: #a8bcf2;
     --series-other: #898781;
 }
 

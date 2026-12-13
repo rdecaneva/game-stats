@@ -10,12 +10,11 @@ from markupsafe import escape
 
 from .stats import format_duration
 
-OTHER = "var(--series-other)"
-MAX_SLOTS = 8
+PALETTE_SIZE = 16  # series colours defined in style.css; beyond this they repeat
 
 
 def _series(slot: int) -> str:
-    return f"var(--series-{slot + 1})"
+    return f"var(--series-{slot % PALETTE_SIZE + 1})"
 
 
 def _bar_path(x: float, top: float, width: float, base: float) -> str:
@@ -121,17 +120,13 @@ def _pie_slice(cx, cy, r, start, end, colour) -> str:
 
 
 def win_pie(wins: list[tuple[str, int]], slots: dict[str, int]) -> str:
-    """Share of wins per player. Colours are fixed per player via `slots`; beyond 8, the rest is 'Other'.
+    """Share of wins per player, every player in their own colour (fixed per player via `slots`).
 
     wins: [(name, wins)] most first. slots: player name -> colour index.
     """
     if not wins:
         return '<p class="muted">No wins recorded yet.</p>'
-    shown = wins[:MAX_SLOTS]
-    rest = sum(n for _, n in wins[MAX_SLOTS:])
-    entries = [(name, n, _series(slots.get(name, 0))) for name, n in shown]
-    if rest:
-        entries.append(("Other", rest, OTHER))
+    entries = [(name, n, _series(slots.get(name, 0))) for name, n in wins]
     total = sum(n for _, n, _ in entries)
     size, cx, cy, r = 180, 90, 90, 84
 
