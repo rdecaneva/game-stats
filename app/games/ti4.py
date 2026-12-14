@@ -8,6 +8,15 @@ EDITIONS = (
 )
 
 
+def most_wins(leaders, best):
+    """One leader reads "Name (3)"; a tie reads "3 wins" with every tied name listed under it."""
+    if not leaders:
+        return "—"
+    if len(leaders) == 1:
+        return f"{leaders[0]} ({best})"
+    return (f"{best} {"win" if best == 1 else "wins"} · tied", leaders)
+
+
 class TwilightImperium4(Game):
     key = "ti4"
     name = "Twilight Imperium (4th Edition)"
@@ -22,12 +31,13 @@ class TwilightImperium4(Game):
         players = {p["player"] for m in matches for p in m["participants"]}
         factions = {p["details"].get("faction") for m in matches for p in m["participants"]} - {None, ""}
         winners = [p["player"] for m in matches for p in m["participants"] if p["won"]]
-        top = max(set(winners), key=winners.count) if winners else None
+        best = max((winners.count(w) for w in set(winners)), default=0)
+        leaders = sorted((w for w in set(winners) if winners.count(w) == best), key=str.lower)
         return [
             ("Games played", str(len(matches))),
             ("Players", str(len(players))),
             ("Factions used", str(len(factions))),
-            ("Most wins", f"{top} ({winners.count(top)})" if top else "—"),
+            ("Most wins", most_wins(leaders, best)),
         ]
 
     def stats(self, matches):
@@ -88,12 +98,14 @@ class TwilightImperium4(Game):
             for player, st in (m["orbit"].get("players") or {}).items():
                 row = per_player.setdefault(player, {
                     "games": 0, "turns": 0, "passes": 0, "speaker": 0, "gained": 0, "lost": 0,
-                    "techs": 0, "turn_ms": 0, "picks": {}})
+                    "techs": 0, "turn_ms": 0, "total_ms": 0, "picks": {}})
                 row["games"] += 1
                 for key, label in (("turns", "turns"), ("passes", "passes"), ("speaker", "roundsAsSpeaker"),
                                    ("gained", "vpGained"), ("lost", "vpLost"), ("techs", "technologiesGained")):
                     row[key] += st.get(label) or 0
-                row["turn_ms"] += (st.get("averageTurnMs") or 0) * (st.get("turns") or 0)
+                turn_ms = (st.get("averageTurnMs") or 0) * (st.get("turns") or 0)
+                row["turn_ms"] += turn_ms
+                row["total_ms"] += st.get("totalTimeMs") or turn_ms
                 for card, n in (st.get("pickCounts") or {}).items():
                     name = names[int(card) - 1] if card.isdigit() and 0 < int(card) <= len(names) else f"Card {card}"
                     row["picks"][name] = row["picks"].get(name, 0) + n
@@ -106,18 +118,24 @@ class TwilightImperium4(Game):
                         sources.get(src.get("label") or src.get("source") or "Other", 0) + (src.get("points") or 0))
 
         def avg_turn(row):
-            return format_duration(row["turn_ms"] / row["turns"] / 1000) if row["turns"] else "—"
+            if not row["turns"]:
+                return "—"
+            seconds = round(row["turn_ms"] / row["turns"] / 1000)
+            return f"{seconds // 60}m {seconds % 60:02d}s"
+
+        def total_time(row):
+            return format_duration(row["total_ms"] / 1000) if row["total_ms"] else "—"
 
         card_rows = sorted(([c, n, w, f"{w / n:.0%}"] for c, (n, w) in cards.items()), key=lambda r: (-r[1], r[0]))
         player_rows = sorted((
-            [name, r["games"], r["turns"], r["passes"], avg_turn(r), r["speaker"], r["gained"], r["lost"], r["techs"],
+            [name, r["games"], r["turns"], r["passes"], avg_turn(r), total_time(r), r["speaker"], r["gained"], r["lost"], r["techs"],
              max(r["picks"], key=lambda c: (r["picks"][c], c)) + f" ({max(r['picks'].values())})" if r["picks"] else "—"]
             for name, r in per_player.items()), key=lambda r: (-r[1], r[0].lower()))
         source_rows = sorted(([label, pts] for label, pts in sources.items() if pts), key=lambda r: -r[1])
         suffix = f" · {len(games)} Orbit game{'s' if len(games) != 1 else ''}"
         return [
             Table("Strategy cards" + suffix, ["Card", "Picks", "Picked by winners", "Winner share"], card_rows),
-            Table("Orbit player stats" + suffix, ["Player", "Games", "Turns", "Passes", "Avg turn",
+            Table("Orbit player stats" + suffix, ["Player", "Games", "Turns", "Passes", "Avg turn", "Total time",
                                                   "Speaker rounds", "VP gained", "VP lost", "Techs", "Favourite card"], player_rows),
             Table("Victory points by source" + suffix, ["Source", "VP"], source_rows),
         ]

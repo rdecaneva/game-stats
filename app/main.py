@@ -61,6 +61,22 @@ def _fromjson(value):
 templates.env.filters["fromjson"] = _fromjson
 
 
+def _minsec(ms):
+    """Milliseconds as "3m 13s" (an average turn is minutes, so whole minutes alone hide too much)."""
+    if not isinstance(ms, (int, float)) or ms <= 0:
+        return "—"
+    seconds = round(ms / 1000)
+    return f"{seconds // 60}m {seconds % 60:02d}s"
+
+
+def _hm(ms):
+    return stats.format_duration(ms / 1000) if isinstance(ms, (int, float)) and ms > 0 else "—"
+
+
+templates.env.filters["minsec"] = _minsec
+templates.env.filters["hm"] = _hm
+
+
 # Paths reachable without a session: the decanID sign-in routes and static files. Everyone
 # else gets the sign-in page; new players arrive by signing in with decanID.
 PUBLIC_PREFIXES = ("/static/", "/auth/", "/login", "/api/import/", "/api/v1/")

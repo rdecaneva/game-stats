@@ -47,7 +47,12 @@
 <section class="summary">
   {% for label, value in summary %}
   <div class="stat">
+    {% if value is string %}
     <span class="stat-value">{{ value }}</span>
+    {% else %}
+    <span class="stat-value">{{ value[0] }}</span>
+    <span class="stat-detail">{{ value[1] | join(' · ') }}</span>
+    {% endif %}
     <span class="stat-label">{{ label }}</span>
   </div>
   {% endfor %}

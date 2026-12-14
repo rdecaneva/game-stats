@@ -62,7 +62,7 @@
   {% endif %}
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Player</th><th>Card picks</th><th>Turns</th><th>Passes</th><th>Avg turn</th><th>Speaker</th><th>VP +/−</th><th>VP sources</th><th>Techs</th></tr></thead>
+      <thead><tr><th>Player</th><th>Card picks</th><th>Turns</th><th>Passes</th><th>Avg turn</th><th>Total time</th><th>Speaker</th><th>VP +/−</th><th>VP sources</th><th>Techs</th></tr></thead>
       <tbody>
         {% for name, st in o.players.items() %}
         <tr>
@@ -70,7 +70,8 @@
           <td>{% for card, n in (st.pickNames or {}).items() %}{{ card }}{% if n > 1 %} ×{{ n }}{% endif %}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}</td>
           <td>{{ st.turns or 0 }}</td>
           <td>{{ st.passes or 0 }}</td>
-          <td>{{ st.averageTurnLabel or '—' }}</td>
+          <td>{{ st.averageTurnMs | minsec }}</td>
+          <td>{{ st.totalTimeMs | hm }}</td>
           <td>{{ st.roundsAsSpeaker or 0 }}</td>
           <td>+{{ st.vpGained or 0 }} / −{{ st.vpLost or 0 }}</td>
           <td>{% for src in st.vpBySource or [] %}{{ src.label }} {{ src.points }}{% if not loop.last %}, {% endif %}{% else %}—{% endfor %}</td>

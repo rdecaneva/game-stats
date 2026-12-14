@@ -23,7 +23,8 @@ def test_summary_counts_games_players_factions_and_top_winner():
     assert summary["Games played"] == "2"
     assert summary["Players"] == "2"
     assert summary["Factions used"] == "2"
-    assert summary["Most wins"].endswith("(1)")
+    most = summary["Most wins"]
+    assert isinstance(most, tuple) and most[0] == "1 win · tied" or most.endswith("(1)")  # one leader, or a tie lists every name
 
 
 def test_faction_table_shows_share_of_games_and_win_rate():
@@ -151,3 +152,13 @@ def test_ti4_page_shows_orbit_tables(client):
     sign_in(client, db.list_players()[0]["id"])
     html = client.get("/games/ti4").text
     assert "Strategy cards" in html and "Leadership" in html and "Victory points by source" in html
+
+
+def test_orbit_player_table_shows_average_turn_to_the_second_and_total_time():
+    match = {"id": 1, "orbit": {"players": {"Cam": {"turns": 43, "averageTurnMs": 193000, "totalTimeMs": 8308000}}},
+             "participants": [{"player": "Cam", "won": False, "details": {}}], "details": {}, "played_on": "2026-01-01"}
+    table = next(t for t in TwilightImperium4().stats([match]) if t.title.startswith("Orbit player stats"))
+    row = table.rows[0]
+    assert "Total time" in table.headers
+    assert row[table.headers.index("Avg turn")] == "3m 13s"
+    assert row[table.headers.index("Total time")] == "2h 18m"

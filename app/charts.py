@@ -85,21 +85,26 @@ def score_chart(rows: list[list]) -> str:
     """
     if not rows:
         return '<p class="muted">No scores recorded yet.</p>'
-    row_h, label_w, width = 34, 120, 360
+    # Size the label column to the longest name (long names are cut with an ellipsis) so labels never run into the bars.
+    shown = [r[0] if len(r[0]) <= 22 else r[0][:21] + "…" for r in rows]
+    row_h = 34
+    label_w = int(max(len(n) for n in shown) * 7.2) + 12
+    width = label_w + 240 + 50
     height = row_h * len(rows) + 8
     avg_max = _nice_max(max(float(r[3]) for r in rows) * 1.15)
-    plot_w = width - label_w - 50
+    plot_w = width - label_w - 8 - 50
     parts = [f'<svg viewBox="0 0 {width} {height}" class="chart" role="img" '
              f'aria-label="Average score per player">']
     for i, (name, plays, low, avg, high) in enumerate(rows):
         y = 4 + i * row_h
+        label = shown[i]
         avg_f = float(avg)
         w = plot_w * avg_f / avg_max
         parts.append(
-            f'<text x="0" y="{y + 19}" class="label">{escape(name)}</text>'
-            f'<path d="{_bar_path(label_w, y + 6, max(w, 2), y + 24)}" fill="{_series(0)}">'
+            f'<text x="0" y="{y + 19}" class="label">{escape(label)}</text>'
+            f'<path d="{_bar_path(label_w + 8, y + 6, max(w, 2), y + 24)}" fill="{_series(0)}">'
             f"<title>{escape(name)}: average {avg}, range {low}–{high} over {plays} plays</title></path>"
-            f'<text x="{label_w + w + 6:.1f}" y="{y + 19}" class="value">{avg}</text>'
+            f'<text x="{label_w + 8 + w + 6:.1f}" y="{y + 19}" class="value">{avg}</text>'
         )
     parts.append("</svg>")
     return "".join(parts)

@@ -254,3 +254,14 @@ def test_old_participants_table_is_rebuilt_and_keeps_rows(tmp_path, monkeypatch)
     assert matches[0]["participants"][0]["player"] == "Ann Ax"
     assert matches[0]["participants"][0]["won"] is True
     db.init_db()  # running again is harmless
+
+
+def test_ti4_most_wins_lists_every_tied_leader():
+    from app.games.ti4 import TwilightImperium4
+    def match(*rows):
+        return {"participants": [{"player": n, "won": w, "details": {}} for n, w in rows], "details": {}, "played_on": "2026-01-01"}
+    matches = [match(("Bo", True), ("Ann", False)), match(("Ann", True), ("Bo", False)), match(("Cy", True), ("Ann", False))]
+    most = dict(TwilightImperium4().summary(matches))["Most wins"]
+    assert most == ("1 win · tied", ["Ann", "Bo", "Cy"])
+    matches.append(match(("Bo", True), ("Ann", False)))
+    assert dict(TwilightImperium4().summary(matches))["Most wins"] == "Bo (2)"

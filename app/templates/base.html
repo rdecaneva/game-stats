@@ -208,5 +208,45 @@
       });
     })();
   </script>
+  <script>
+    // Click any table header to sort by that column (click again to reverse). Tables holding form inputs are left alone.
+    (function () {
+      function cellText(c) { return (c.getAttribute('data-sort') || c.textContent).trim(); }
+      function num(t) {
+        var d = t.match(/^(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?$/i);
+        if (d && t) return (+d[1] || 0) * 60 + (+d[2] || 0);
+        var n = t.replace(/[,%\s]/g, '').match(/^[-+]?\d*\.?\d+/);
+        return n && /^[-+]?[\d.,%\s]+(?:\/.*|\(.*\))?$/.test(t) ? parseFloat(n[0]) : NaN;
+      }
+      document.querySelectorAll('table').forEach(function (table) {
+        var head = table.tHead && table.tHead.rows[0];
+        var body = table.tBodies[0];
+        if (!head || !body || table.querySelector('input, select, textarea') || body.rows.length < 2) return;
+        Array.prototype.forEach.call(head.cells, function (th, col) {
+          if (!th.textContent.trim()) return;
+          th.classList.add('sortable');
+          th.tabIndex = 0;
+          th.setAttribute('role', 'columnheader');
+          function sort() {
+            var asc = th.getAttribute('aria-sort') !== 'ascending';
+            Array.prototype.forEach.call(head.cells, function (o) { o.removeAttribute('aria-sort'); });
+            th.setAttribute('aria-sort', asc ? 'ascending' : 'descending');
+            var rows = Array.prototype.slice.call(body.rows);
+            var keys = rows.map(function (r) { return r.cells[col] ? cellText(r.cells[col]) : ''; });
+            var numeric = keys.every(function (k) { return k === '' || k === '—' || !isNaN(num(k)); });
+            var order = rows.map(function (r, i) { return i; }).sort(function (a, b) {
+              var x = keys[a], y = keys[b], blankX = x === '' || x === '—', blankY = y === '' || y === '—';
+              if (blankX || blankY) return blankX === blankY ? a - b : blankX ? 1 : -1;
+              var c = numeric ? num(x) - num(y) : x.localeCompare(y, undefined, {numeric: true, sensitivity: 'base'});
+              return (asc ? c : -c) || a - b;
+            });
+            order.forEach(function (i) { body.appendChild(rows[i]); });
+          }
+          th.addEventListener('click', sort);
+          th.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); sort(); } });
+        });
+      });
+    })();
+  </script>
 </body>
 </html>
