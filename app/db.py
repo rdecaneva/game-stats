@@ -100,7 +100,8 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     prefix       TEXT NOT NULL,
     created_by   INTEGER,
     created_at   TEXT NOT NULL,
-    last_used_at TEXT
+    last_used_at TEXT,
+    scope        TEXT NOT NULL DEFAULT 'read'
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -202,6 +203,9 @@ def init_db() -> None:
         for col in ("oidc_issuer", "oidc_subject"):
             if col not in _columns(conn, "players"):
                 conn.execute(f"ALTER TABLE players ADD COLUMN {col} TEXT")
+        # API tokens made before they had a purpose are all read tokens.
+        if "scope" not in _columns(conn, "api_tokens"):
+            conn.execute("ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'read'")
         # An admin's "force link": the next verified sign-in with this decanID email is tied to the player.
         if "link_email_key" not in _columns(conn, "players"):
             conn.execute("ALTER TABLE players ADD COLUMN link_email_key TEXT")
@@ -681,22 +685,29 @@ def _now() -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.gmtime())
 
 
-def create_api_token(name: str, created_by: int | None) -> str:
-    """Make a read-API token. Only its hash is stored, so the returned value is shown once."""
+API_TOKEN_SCOPES = {"read": "Read stats (the API)", "import": "Send games from MTG Tabletop"}
+
+
+def create_api_token(name: str, created_by: int | None, scope: str = "read") -> str:
+    """Make an API token for one purpose: "read" (the /api/v1 stats API) or "import" (games sent from MTG Tabletop).
+    The name is only a label, so any text and repeats are fine. Only the hash is stored, so the returned value is shown once."""
+    if scope not in API_TOKEN_SCOPES:
+        raise ValueError("Unknown token purpose.")
     token = "gs_" + secrets.token_urlsafe(32)
     with connect() as conn:
         conn.execute(
-            "INSERT INTO api_tokens (name, token_hash, prefix, created_by, created_at) VALUES (?, ?, ?, ?, ?)",
-            (name.strip()[:60] or "Unnamed token", _token_hash(token), token[:7], created_by, _now()),
+            "INSERT INTO api_tokens (name, token_hash, prefix, created_by, created_at, scope) VALUES (?, ?, ?, ?, ?, ?)",
+            (name.strip()[:60] or "Unnamed token", _token_hash(token), token[:7], created_by, _now(), scope),
         )
     return token
 
 
-def check_api_token(token: str) -> bool:
+def check_api_token(token: str, scope: str = "read") -> bool:
+    """Whether this is a live token made for this purpose (a token for one purpose is refused for the other)."""
     if not token:
         return False
     with connect() as conn:
-        row = conn.execute("SELECT id FROM api_tokens WHERE token_hash = ?", (_token_hash(token),)).fetchone()
+        row = conn.execute("SELECT id FROM api_tokens WHERE token_hash = ? AND scope = ?", (_token_hash(token), scope)).fetchone()
         if row is not None:
             conn.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (_now(), row["id"]))
     return row is not None
@@ -705,7 +716,7 @@ def check_api_token(token: str) -> bool:
 def list_api_tokens() -> list[dict]:
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id, name, prefix, created_at, last_used_at FROM api_tokens ORDER BY id DESC"
+            "SELECT id, name, prefix, created_at, last_used_at, scope FROM api_tokens ORDER BY id DESC"
         ).fetchall()
     return [dict(r) for r in rows]
 
