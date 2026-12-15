@@ -87,32 +87,42 @@ def test_rejects_bad_payloads(client, bad):
     assert post(client, game(**bad)).status_code == 422
 
 
-def test_tokens_made_on_the_admin_page_work_whatever_they_are_named(client, monkeypatch):
+def test_read_write_tokens_made_on_the_admin_page_work_whatever_they_are_named(client, monkeypatch):
     monkeypatch.delenv("MTG_TABLETOP_IMPORT_TOKEN")
     assert post(client, game()).status_code == 503  # nothing configured yet
-    first = db.create_api_token("MTG Tabletop", None, "import")
-    second = db.create_api_token("MTG Tabletop", None, "import")  # the same label again is fine
+    first = db.create_api_token("MTG Tabletop", None, "write")
+    second = db.create_api_token("MTG Tabletop", None, "write")  # the same label again is fine
     for token in (first, second):
         r = client.post("/api/import/mtg-tabletop", json=game(tabletopId="t-" + token[-4:]), headers={"authorization": f"Bearer {token}"})
         assert r.status_code == 200, r.text
-    assert post(client, game(), "").status_code == 401  # the old env token value no longer exists
     db.revoke_api_token(next(t["id"] for t in db.list_api_tokens() if t["prefix"] == first[:7]))
     assert client.post("/api/import/mtg-tabletop", json=game(), headers={"authorization": f"Bearer {first}"}).status_code == 401
 
 
-def test_a_token_only_works_for_its_own_purpose(client, monkeypatch):
+def test_a_read_token_reads_and_a_read_write_token_reads_and_writes(client, monkeypatch):
     monkeypatch.setenv("STATS_API_TOKEN", "")
-    reader, importer = db.create_api_token("a", None, "read"), db.create_api_token("b", None, "import")
-    assert client.post("/api/import/mtg-tabletop", json=game(), headers={"authorization": f"Bearer {reader}"}).status_code == 401
-    assert client.get("/api/v1/games", headers={"authorization": f"Bearer {importer}"}).status_code == 401
-    assert client.get("/api/v1/games", headers={"authorization": f"Bearer {reader}"}).status_code == 200
-    assert client.post("/api/import/mtg-tabletop", json=game(), headers={"authorization": f"Bearer {importer}"}).status_code == 200
+    reader, writer = db.create_api_token("a", None, "read"), db.create_api_token("b", None, "write")
+    bearer = lambda t: {"authorization": f"Bearer {t}"}
+    assert client.get("/api/v1/games", headers=bearer(reader)).status_code == 200
+    assert client.get("/api/v1/games", headers=bearer(writer)).status_code == 200
+    assert client.post("/api/import/mtg-tabletop", json=game(), headers=bearer(reader)).status_code == 401
+    assert client.post("/api/import/mtg-tabletop", json=game(), headers=bearer(writer)).status_code == 200
+    assert client.post("/api/import/orbit", json={}, headers=bearer(reader)).status_code == 401
+    assert client.post("/api/import/orbit", json={}, headers=bearer(writer)).status_code == 422  # accepted: it is the empty game that is refused
 
 
-def test_the_admin_page_can_make_a_tabletop_token(client):
+def test_old_import_purpose_tokens_become_read_write(client):
+    token = db.create_api_token("old", None, "read")
+    with db.connect() as conn:
+        conn.execute("UPDATE api_tokens SET scope = 'import'")
+    db.init_db()
+    assert db.check_api_token(token, "write")
+
+
+def test_the_admin_page_can_make_a_read_write_token(client):
     from .conftest import sign_in
     admin = db.create_unlinked_player("Ad Min"); db.set_admin(admin, True); sign_in(client, admin)
-    page = client.post("/admin/api-tokens", data={"name": "Anything at all", "scope": "import"})
-    assert page.status_code == 200 and "Anything at all" in page.text and "MTG Tabletop" in page.text
-    assert client.post("/admin/api-tokens", data={"name": "x", "scope": "bogus"}).status_code == 422
-    assert [t["scope"] for t in db.list_api_tokens()] == ["import"]
+    page = client.post("/admin/api-tokens", data={"name": "Anything at all", "permission": "write"})
+    assert page.status_code == 200 and "Anything at all" in page.text and "Read / Write" in page.text and "Used for" not in page.text
+    assert client.post("/admin/api-tokens", data={"name": "x", "permission": "bogus"}).status_code == 422
+    assert [t["scope"] for t in db.list_api_tokens()] == ["write"]

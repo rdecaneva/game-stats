@@ -41,25 +41,25 @@
     <label class="field">
       <span class="field-label">Name</span>
       <input type="text" name="name" maxlength="60" placeholder="For example: Orbit" required>
-      <span class="muted">Just a label for your own reference. It can be anything, and two tokens may share a name.</span>
     </label>
     <label class="field">
-      <span class="field-label">Used for</span>
-      <select name="scope">
-        <option value="read">Reading stats (the API)</option>
-        <option value="import">Sending games from MTG Tabletop</option>
+      <span class="field-label">Permissions</span>
+      <select name="permission">
+        <option value="read">Read</option>
+        <option value="write">Read / Write</option>
       </select>
+      <span class="muted">Read lets an app fetch stats. Read / Write also lets it send results in, such as finished games.</span>
     </label>
     <button type="submit" class="btn btn-primary">Generate token</button>
   </form>
   {% if api_tokens %}
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Name</th><th>Used for</th><th>Token</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Permissions</th><th>Token</th><th>Created</th><th>Last used</th><th></th></tr></thead>
       <tbody>
         {% for t in api_tokens %}
         <tr>
-          <td>{{ t.name }}</td><td>{{ 'MTG Tabletop' if t.scope == 'import' else 'Read API' }}</td><td><code>{{ t.prefix }}…</code></td><td>{{ t.created_at }} UTC</td>
+          <td>{{ t.name }}</td><td>{{ 'Read / Write' if t.scope == 'write' else 'Read' }}</td><td><code>{{ t.prefix }}…</code></td><td>{{ t.created_at }} UTC</td>
           <td>{{ (t.last_used_at ~ ' UTC') if t.last_used_at else 'Never' }}</td>
           <td>
             <form method="post" action="/admin/api-tokens/{{ t.id }}/revoke" data-confirm="Revoke {{ t.name }}? Anything using it stops working.">

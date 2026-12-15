@@ -203,9 +203,10 @@ def init_db() -> None:
         for col in ("oidc_issuer", "oidc_subject"):
             if col not in _columns(conn, "players"):
                 conn.execute(f"ALTER TABLE players ADD COLUMN {col} TEXT")
-        # API tokens made before they had a purpose are all read tokens.
+        # API tokens carry a permission ("read" or "write", in the `scope` column); older ones are read tokens.
         if "scope" not in _columns(conn, "api_tokens"):
             conn.execute("ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'read'")
+        conn.execute("UPDATE api_tokens SET scope = 'write' WHERE scope = 'import'")  # (briefly a separate purpose)
         # An admin's "force link": the next verified sign-in with this decanID email is tied to the player.
         if "link_email_key" not in _columns(conn, "players"):
             conn.execute("ALTER TABLE players ADD COLUMN link_email_key TEXT")
@@ -685,29 +686,34 @@ def _now() -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.gmtime())
 
 
-API_TOKEN_SCOPES = {"read": "Read stats (the API)", "import": "Send games from MTG Tabletop"}
+API_TOKEN_PERMISSIONS = {"read": "Read", "write": "Read / Write"}
 
 
-def create_api_token(name: str, created_by: int | None, scope: str = "read") -> str:
-    """Make an API token for one purpose: "read" (the /api/v1 stats API) or "import" (games sent from MTG Tabletop).
-    The name is only a label, so any text and repeats are fine. Only the hash is stored, so the returned value is shown once."""
-    if scope not in API_TOKEN_SCOPES:
-        raise ValueError("Unknown token purpose.")
+def create_api_token(name: str, created_by: int | None, permission: str = "read") -> str:
+    """Make an API token. "read" can use the stats API; "write" can also send results in (the import routes), so any app
+    can use one. The name is only a label, so any text and repeats are fine. Only the hash is stored, so the returned
+    value is shown once."""
+    if permission not in API_TOKEN_PERMISSIONS:
+        raise ValueError("Unknown permission.")
     token = "gs_" + secrets.token_urlsafe(32)
     with connect() as conn:
         conn.execute(
             "INSERT INTO api_tokens (name, token_hash, prefix, created_by, created_at, scope) VALUES (?, ?, ?, ?, ?, ?)",
-            (name.strip()[:60] or "Unnamed token", _token_hash(token), token[:7], created_by, _now(), scope),
+            (name.strip()[:60] or "Unnamed token", _token_hash(token), token[:7], created_by, _now(), permission),
         )
     return token
 
 
-def check_api_token(token: str, scope: str = "read") -> bool:
-    """Whether this is a live token made for this purpose (a token for one purpose is refused for the other)."""
+def check_api_token(token: str, need: str = "read") -> bool:
+    """Whether this is a live token that may do `need`: a read-write token can do everything a read token can."""
     if not token:
         return False
+    allowed = ("read", "write") if need == "read" else ("write",)
     with connect() as conn:
-        row = conn.execute("SELECT id FROM api_tokens WHERE token_hash = ? AND scope = ?", (_token_hash(token), scope)).fetchone()
+        row = conn.execute(
+            f"SELECT id FROM api_tokens WHERE token_hash = ? AND scope IN ({','.join('?' * len(allowed))})",
+            (_token_hash(token), *allowed),
+        ).fetchone()
         if row is not None:
             conn.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (_now(), row["id"]))
     return row is not None

@@ -966,10 +966,11 @@ async def import_from_orbit(request: Request):
     """Orbit's server posts a finished game here. Authenticated by a shared bearer token, not a
     browser session (the only route outside sign-in that skips it, hence the /api/import/ prefix)."""
     expected = os.environ.get("ORBIT_IMPORT_TOKEN", "")
-    if not expected:
-        raise HTTPException(status_code=503, detail="Orbit import is not configured")
-    given = request.headers.get("authorization", "")
-    if not secrets.compare_digest(given, f"Bearer {expected}"):
+    header = request.headers.get("authorization", "")
+    given = header[7:] if header.startswith("Bearer ") else ""
+    if not ((expected and secrets.compare_digest(given, expected)) or db.check_api_token(given, "write")):
+        if not expected and not any(t["scope"] == "write" for t in db.list_api_tokens()):
+            raise HTTPException(status_code=503, detail="Orbit import is not configured")
         raise HTTPException(status_code=401, detail="Invalid import token")
     if int(request.headers.get("content-length") or 0) > 1_000_000:
         raise HTTPException(status_code=413, detail="Payload too large")
@@ -984,12 +985,12 @@ async def import_from_orbit(request: Request):
 async def import_from_mtg_tabletop(request: Request, dry_run: bool = False):
     """The MTG Tabletop server posts each finished game here. Same bearer-token scheme as the Orbit import,
     with its own token. ?dry_run=1 reports what would happen and writes nothing."""
-    # either a token made on the Admin page for this purpose (any name), or the MTG_TABLETOP_IMPORT_TOKEN environment value
+    # either a read/write token made on the Admin page (any name), or the MTG_TABLETOP_IMPORT_TOKEN environment value
     header = request.headers.get("authorization", "")
     given = header[7:] if header.startswith("Bearer ") else ""
     expected = os.environ.get("MTG_TABLETOP_IMPORT_TOKEN", "")
-    if not ((expected and secrets.compare_digest(given, expected)) or db.check_api_token(given, "import")):
-        if not expected and not any(t["scope"] == "import" for t in db.list_api_tokens()):
+    if not ((expected and secrets.compare_digest(given, expected)) or db.check_api_token(given, "write")):
+        if not expected and not any(t["scope"] == "write" for t in db.list_api_tokens()):
             raise HTTPException(status_code=503, detail="MTG Tabletop import is not configured")
         raise HTTPException(status_code=401, detail="Invalid import token")
     if int(request.headers.get("content-length") or 0) > 1_000_000:
@@ -1095,10 +1096,10 @@ async def create_api_token_route(request: Request):
     _require_admin(request)
     form = await request.form()
     name = str(form.get("name") or "").strip()
-    scope = str(form.get("scope") or "read")
-    if scope not in db.API_TOKEN_SCOPES:
-        raise HTTPException(status_code=422, detail="Unknown token purpose.")
-    token = db.create_api_token(name, request.state.player["id"], scope)
+    permission = str(form.get("permission") or "read")
+    if permission not in db.API_TOKEN_PERMISSIONS:
+        raise HTTPException(status_code=422, detail="Unknown permission.")
+    token = db.create_api_token(name, request.state.player["id"], permission)
     # Rendered straight from this response, never redirected, so the token isn't put in a URL.
     response = _admin_page(request, new_token=token, token_name=name)
     response.headers["Cache-Control"] = "no-store"
