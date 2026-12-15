@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import api, auth, bgg, charts, db, oidc, orbit_import, planning_pdf, stats
+from . import api, auth, bgg, charts, db, oidc, orbit_import, planning_pdf, stats, tabletop_import
 from .db import (
     delete_added_game,
     delete_match,
@@ -978,6 +978,24 @@ async def import_from_orbit(request: Request):
     except (ValueError, orbit_import.BadPayload) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     return {**result, "url": f"{oidc.ORIGIN}/games/ti4/matches/{result['match_id']}"}
+
+
+@app.post("/api/import/mtg-tabletop")
+async def import_from_mtg_tabletop(request: Request, dry_run: bool = False):
+    """The MTG Tabletop server posts each finished game here. Same bearer-token scheme as the Orbit import,
+    with its own token. ?dry_run=1 reports what would happen and writes nothing."""
+    expected = os.environ.get("MTG_TABLETOP_IMPORT_TOKEN", "")
+    if not expected:
+        raise HTTPException(status_code=503, detail="MTG Tabletop import is not configured")
+    if not secrets.compare_digest(request.headers.get("authorization", ""), f"Bearer {expected}"):
+        raise HTTPException(status_code=401, detail="Invalid import token")
+    if int(request.headers.get("content-length") or 0) > 1_000_000:
+        raise HTTPException(status_code=413, detail="Payload too large")
+    try:
+        result = tabletop_import.import_game(await request.json(), dry_run=dry_run)
+    except (ValueError, tabletop_import.BadPayload) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {**result, "url": f"{oidc.ORIGIN}/games/mtg/matches/{result['match_id']}" if result.get("match_id") else None}
 
 
 # ---- login (decanID) -----------------------------------------------------

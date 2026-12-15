@@ -35,3 +35,7 @@ The old `password_hash` and `confirm_token` columns are left in place but no lon
 ## Receiving games from Orbit
 
 `POST /api/import/orbit` (bearer token `ORBIT_IMPORT_TOKEN`, no browser session) creates a Twilight Imperium 4 match from a finished Orbit game and stores the full Orbit statistics separately, so editing the match never loses them. The same Orbit game id updates the existing match. Leave the token unset to disable the endpoint (it then answers 503).
+
+## Receiving games from MTG Tabletop
+
+`POST /api/import/mtg-tabletop` (bearer token `MTG_TABLETOP_IMPORT_TOKEN`, no browser session) creates a Magic: The Gathering match from a finished tabletop game: format, turns, duration, and each player's deck and result. Players are matched by email, then by an unambiguous full name; anyone else is added as a new player with their email, so their first decanID sign-in links to that record. The same `tabletopId` updates its match (a corrected winner, a retry) and keeps anything edited here, such as the location. Add `?dry_run=1` to see what would happen without writing anything; the answer includes `same_night_matches`, how many Magic matches already exist on that date.

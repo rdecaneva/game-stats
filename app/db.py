@@ -62,6 +62,14 @@ CREATE TABLE IF NOT EXISTS orbit_matches (
     imported_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Which stats match came from which finished MTG Tabletop game, so sending a game again
+-- (a corrected winner, a retry) updates the match instead of adding a second one.
+CREATE TABLE IF NOT EXISTS tabletop_matches (
+    match_id     INTEGER PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
+    tabletop_id  TEXT NOT NULL UNIQUE,
+    imported_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS participants (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     match_id  INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
@@ -1009,6 +1017,47 @@ def clone_plan(plan_id: int, owner_id: int) -> int | None:
 def delete_plan(plan_id: int) -> None:
     with connect() as conn:
         conn.execute("DELETE FROM plans WHERE id = ?", (plan_id,))
+
+
+def tabletop_match_id(tabletop_id: str) -> int | None:
+    with connect() as conn:
+        row = conn.execute("SELECT match_id FROM tabletop_matches WHERE tabletop_id = ?", (tabletop_id,)).fetchone()
+    return row["match_id"] if row else None
+
+
+def link_tabletop_match(match_id: int, tabletop_id: str) -> None:
+    with connect() as conn:
+        conn.execute("INSERT INTO tabletop_matches (match_id, tabletop_id) VALUES (?, ?)", (match_id, tabletop_id))
+
+
+def player_ids_by_email(email: str) -> list[int]:
+    key = norm(email)
+    if not key:
+        return []
+    with connect() as conn:
+        return [r["id"] for r in conn.execute("SELECT id FROM players WHERE email_key = ?", (key,)).fetchall()]
+
+
+def create_player_with_email(first: str, last: str, email: str) -> int:
+    """A player added from another app. Their email is stored, so the first time they sign in with
+    decanID using it, sign-in links to this record (see sso_player) and their games are already there."""
+    return save_player({
+        "first_name": first, "last_name": last, "nickname": "", "email": email.strip(), "phone": "", "notes": "",
+        "first_key": norm(first), "last_key": norm(last), "nick_key": "", "email_key": norm(email),
+    })
+
+
+def match_row(match_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT details, location_id, played_at, played_on, duration_seconds FROM matches WHERE id = ?", (match_id,)
+        ).fetchone()
+    return {**dict(row), "details": json.loads(row["details"] or "{}")} if row else None
+
+
+def count_matches_on(game: str, played_on: str) -> int:
+    with connect() as conn:
+        return conn.execute("SELECT COUNT(*) AS n FROM matches WHERE game = ? AND played_on = ?", (game, played_on)).fetchone()["n"]
 
 
 def orbit_match_id(orbit_game_id: str) -> int | None:
