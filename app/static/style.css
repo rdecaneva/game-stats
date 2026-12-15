@@ -333,6 +333,34 @@ select {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23a1a1aa' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
 }
+/* Dropdown list: follow the theme instead of the browser's default popup. */
+:root { color-scheme: light dark; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+select option { background: var(--card); color: var(--text); }
+/* Browsers with customizable selects get a fully themed, rounded list. */
+@supports (appearance: base-select) {
+  select, select::picker(select) { appearance: base-select; }
+  select { background-image: none; padding-right: 0.7rem; cursor: pointer; }
+  select::picker-icon { color: var(--muted); transition: rotate 0.15s; }
+  select:open::picker-icon { rotate: 180deg; }
+  select::picker(select) {
+    margin-top: 4px;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--card);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  }
+  select option {
+    padding: 0.5rem 0.7rem;
+    border-radius: 8px;
+    font: inherit;
+  }
+  select option:hover, select option:focus-visible { background: var(--tag); outline: none; }
+  select option:checked { font-weight: 700; }
+  select option::checkmark { color: var(--accent); }
+}
 input:focus, select:focus, textarea:focus {
   outline: 2px solid var(--accent);
   outline-offset: 1px;

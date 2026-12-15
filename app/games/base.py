@@ -77,6 +77,8 @@ class Game:
     name: str = ""
     # BoardGameGeek thing id, used for the thumbnail, release year and designer.
     bgg_id: int | None = None
+    # Static file (under /static) shown as the game's picture when it has no BGG thumbnail.
+    icon: str | None = None
     max_players: int = 4
     match_fields: tuple[Field, ...] = ()
     # Fields recorded once per player (e.g. deck, character, faction).

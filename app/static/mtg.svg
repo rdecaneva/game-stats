@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Magic: The Gathering">
+  <circle cx="50" cy="50" r="48" fill="#1c1917"/>
+  <circle cx="50" cy="50" r="44" fill="none" stroke="#d6c7a1" stroke-width="2"/>
+  <!-- five mana colours in a wheel: white, blue, black, red, green -->
+  <g stroke="#1c1917" stroke-width="2">
+    <circle cx="50" cy="20" r="12" fill="#f8f3dc"/>
+    <circle cx="78.5" cy="40.7" r="12" fill="#2f7fc1"/>
+    <circle cx="67.6" cy="74.3" r="12" fill="#4a3f46"/>
+    <circle cx="32.4" cy="74.3" r="12" fill="#d3402b"/>
+    <circle cx="21.5" cy="40.7" r="12" fill="#2f9a5b"/>
+  </g>
+  <!-- pentagram joining the five colours -->
+  <path d="M50 20 L67.6 74.3 L21.5 40.7 L78.5 40.7 L32.4 74.3 Z" fill="none" stroke="#d6c7a1" stroke-width="2" stroke-linejoin="round" opacity=".85"/>
+  <path d="M50 38c5 6 8 9 8 14a8 8 0 0 1-16 0c0-5 3-8 8-14z" fill="#d6c7a1"/>
+</svg>

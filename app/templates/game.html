@@ -5,6 +5,8 @@
   <div class="game-head">
     {% if bgg and bgg.thumbnail %}
     <img class="game-thumb" src="{{ bgg.thumbnail }}" alt="{{ game.name }} cover" loading="lazy">
+    {% elif game.icon %}
+    <img class="game-thumb" src="{{ url_for('static', path=game.icon) }}" alt="{{ game.name }} icon">
     {% else %}
     <div class="game-thumb game-thumb-empty" aria-hidden="true"></div>
     {% endif %}
