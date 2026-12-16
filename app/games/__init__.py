@@ -51,6 +51,7 @@ def _attach_custom_fields(game: Game) -> Game:
 def seed_default_fields() -> None:
     _seed_initial()
     _seed_added_games()
+    _seed_botc_script_fields()
 
 
 def _seed_added_games() -> None:
@@ -64,6 +65,17 @@ def _seed_added_games() -> None:
     for name, spec in BUILTIN_FIELDS.items():
         db.save_game_field(game.key, spec["scope"], name, spec["label"], "builtin", [], False)
     db.set_setting("seeded_fields_botc", "1")
+
+
+def _seed_botc_script_fields() -> None:
+    """Script name/author came after the first botc seed; add just those two once, leaving admin edits alone."""
+    if db.get_setting("seeded_fields_botc_script"):
+        return
+    game = CODE_GAMES["botc"]
+    for f in game.match_fields:
+        if f.name in ("script_name", "script_author"):
+            db.save_game_field(game.key, "match", f.name, f.label, f.kind, list(f.options), f.required)
+    db.set_setting("seeded_fields_botc_script", "1")
 
 
 def _seed_initial() -> None:

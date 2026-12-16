@@ -65,6 +65,10 @@ def import_game(payload: dict, dry_run: bool = False) -> dict:
     seconds = payload.get("durationSeconds")
     duration = int(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > 0 else None
     base = {"script": _script(_text(payload.get("script"), 40)), "winner": winner.title()}
+    if _text(payload.get("scriptName"), 60):  # the script's own name (a saved or imported script), not just its category
+        base["script_name"] = _text(payload.get("scriptName"), 60)
+    if _text(payload.get("scriptAuthor"), 60):
+        base["script_author"] = _text(payload.get("scriptAuthor"), 60)
     if existing is not None:  # a correction: keep what was edited on the stats side
         row = db.match_row(existing)
         db.update_match(existing, row["played_on"], {**row["details"], **base}, participants, played_at=row["played_at"],

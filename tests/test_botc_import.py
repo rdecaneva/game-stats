@@ -61,3 +61,16 @@ def test_dry_run_writes_nothing(client):
 @pytest.mark.parametrize("bad", [{"gameId": ""}, {"winner": "draw"}, {"playedOn": "x"}, {"players": []}])
 def test_rejects_bad_payloads(client, bad):
     assert post(client, game(**bad)).status_code == 422
+
+
+def test_records_the_script_name_and_author(client):
+    r = post(client, game(scriptName="Friday Night", scriptAuthor="Ann"))
+    m = client.get(f"/api/v1/matches/{r.json()['match_id']}", headers={"authorization": "Bearer read-secret"}).json()
+    assert m["details"]["script_name"] == "Friday Night" and m["details"]["script_author"] == "Ann"
+    assert m["details"]["script"] == "Trouble Brewing"  # the category is kept alongside
+
+
+def test_script_name_is_optional(client):
+    r = post(client, game())
+    m = client.get(f"/api/v1/matches/{r.json()['match_id']}", headers={"authorization": "Bearer read-secret"}).json()
+    assert "script_name" not in m["details"]
