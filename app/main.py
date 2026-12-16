@@ -700,7 +700,39 @@ def delete_match_route(request: Request, key: str, match_id: int):
 
 # ---- locations -------------------------------------------------------------
 
-LOCATION_TYPES = ("House", "Business", "Other")
+DEFAULT_LOCATION_TYPES = ("House", "Business", "Other")
+
+
+def location_types(keep: str = "") -> list[str]:
+    """The admin-edited list of location types; `keep` is a location's current type, so
+    a type removed from the list still shows on locations that already use it."""
+    raw = db.get_setting("location_types")
+    types = DEFAULT_LOCATION_TYPES if raw is None else [t for t in raw.split("\n") if t]
+    types = list(types)
+    if keep and keep not in types:
+        types.append(keep)
+    return types
+
+
+@app.get("/locations/types", response_class=HTMLResponse)
+def location_types_form(request: Request):
+    _require_admin(request)
+    return templates.TemplateResponse(
+        request, "location_types.html", {"types_text": "\n".join(location_types())}
+    )
+
+
+@app.post("/locations/types")
+async def save_location_types(request: Request):
+    _require_admin(request)
+    form = await request.form()
+    seen: dict[str, str] = {}
+    for line in (form.get("types") or "").splitlines():
+        name = " ".join(line.split())
+        if name:
+            seen.setdefault(name.casefold(), name)
+    db.set_setting("location_types", "\n".join(seen.values()))
+    return RedirectResponse("/locations", status_code=303)
 
 
 @app.get("/locations", response_class=HTMLResponse)
@@ -727,7 +759,7 @@ def _render_location_form(request, values, errors, title, action, status=200):
             "errors": errors,
             "title": title,
             "action": action,
-            "types": LOCATION_TYPES,
+            "types": location_types(values.get("type") or ""),
             "map_url": _map_embed_url(values),
         },
         status_code=status,

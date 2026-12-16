@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Location types · Game Stats{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Location types</h1>
+  <a class="muted" href="/locations">Cancel</a>
+</div>
+<form method="post" action="/locations/types" class="card form">
+  <label class="field">
+    <span class="field-label">One type per line</span>
+    <textarea name="types" rows="8">{{ types_text }}</textarea>
+  </label>
+  <p class="muted small">Locations already using a removed type keep it.</p>
+  <button type="submit" class="btn btn-primary btn-block">Save types</button>
+</form>
+{% endblock %}
