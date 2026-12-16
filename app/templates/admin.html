@@ -30,8 +30,10 @@
   <p class="alert" role="alert">Backup storage isn't available: <code>BACKUP_DIR</code> is unset, or the NAS isn't mounted (no <code>.nas</code> marker). Nothing will be backed up.</p>
   {% endif %}
   <form method="post" action="/admin/backups/schedule">
-    <label class="field">
-      <span class="field-label"><input type="checkbox" name="enabled" {% if backup.enabled %}checked{% endif %}> Back up every day</span>
+    <label class="toggle">
+      <input type="checkbox" name="enabled" role="switch" {% if backup.enabled %}checked{% endif %}>
+      <span class="toggle-track" aria-hidden="true"></span>
+      <span class="toggle-text">Back up every day</span>
     </label>
     <label class="field">
       <span class="field-label">Time of day (server time, now {{ backup.server_time }})</span>
