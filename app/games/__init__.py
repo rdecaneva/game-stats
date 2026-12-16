@@ -1,12 +1,13 @@
 from .. import db
 from .base import BUILTIN_FIELDS, Field, Game, RESERVED_FIELD_NAMES
+from .botc import BloodOnTheClocktower
 from .generic import GenericGame
 from .mtg import FORMATS, MagicTheGathering
 from .ti4 import EDITIONS, TwilightImperium4
 
 # Games defined in code. The key is used in URLs and stored with each match.
 # Games added from BoardGameGeek search live in the database and are merged in by all_games().
-CODE_GAMES: dict[str, Game] = {g.key: g for g in (MagicTheGathering(), TwilightImperium4())}
+CODE_GAMES: dict[str, Game] = {g.key: g for g in (MagicTheGathering(), TwilightImperium4(), BloodOnTheClocktower())}
 
 # What MTG and TI4's match/player fields used to be hardcoded as, before they became
 # ordinary per-game fields. Used only to seed the database once (see seed_default_fields).
@@ -48,6 +49,24 @@ def _attach_custom_fields(game: Game) -> Game:
 
 
 def seed_default_fields() -> None:
+    _seed_initial()
+    _seed_added_games()
+
+
+def _seed_added_games() -> None:
+    """Code games added after the one-time seed above get their own once-only seed."""
+    game = CODE_GAMES["botc"]
+    if db.get_setting("seeded_fields_botc"):
+        return
+    for scope, fields in (("match", game.match_fields), ("player", game.player_fields)):
+        for f in fields:
+            db.save_game_field(game.key, scope, f.name, f.label, f.kind, list(f.options), f.required)
+    for name, spec in BUILTIN_FIELDS.items():
+        db.save_game_field(game.key, spec["scope"], name, spec["label"], "builtin", [], False)
+    db.set_setting("seeded_fields_botc", "1")
+
+
+def _seed_initial() -> None:
     """One-time migration: move each code game's hardcoded match/player fields into the
     database (so admins can edit or remove them like any other field) and turn on the
     built-ins (location, length, score, guest, non-competing) for every game that already

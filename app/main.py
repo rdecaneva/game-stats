@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import api, auth, backups, bgg, charts, db, oidc, orbit_import, planning_pdf, stats, tabletop_import
+from . import api, auth, backups, bgg, botc_import, charts, db, oidc, orbit_import, planning_pdf, stats, tabletop_import
 from .db import (
     delete_added_game,
     delete_match,
@@ -1035,6 +1035,26 @@ async def import_from_mtg_tabletop(request: Request, dry_run: bool = False):
     except (ValueError, tabletop_import.BadPayload) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     return {**result, "url": f"{oidc.ORIGIN}/games/mtg/matches/{result['match_id']}" if result.get("match_id") else None}
+
+
+@app.post("/api/import/botc")
+async def import_from_botc(request: Request, dry_run: bool = False):
+    """The Ravenswood Table (Blood on the Clocktower) server posts each finished game here. Authenticated by a
+    Read / Write token from Admin -> API tokens, or the BOTC_IMPORT_TOKEN environment value."""
+    header = request.headers.get("authorization", "")
+    given = header[7:] if header.startswith("Bearer ") else ""
+    expected = os.environ.get("BOTC_IMPORT_TOKEN", "")
+    if not ((expected and secrets.compare_digest(given, expected)) or db.check_api_token(given, "write")):
+        if not expected and not any(t["scope"] == "write" for t in db.list_api_tokens()):
+            raise HTTPException(status_code=503, detail="Blood on the Clocktower import is not configured")
+        raise HTTPException(status_code=401, detail="Invalid import token")
+    if int(request.headers.get("content-length") or 0) > 1_000_000:
+        raise HTTPException(status_code=413, detail="Payload too large")
+    try:
+        result = botc_import.import_game(await request.json(), dry_run=dry_run)
+    except (ValueError, botc_import.BadPayload) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {**result, "url": f"{oidc.ORIGIN}/games/botc/matches/{result['match_id']}" if result.get("match_id") else None}
 
 
 # ---- login (decanID) -----------------------------------------------------
