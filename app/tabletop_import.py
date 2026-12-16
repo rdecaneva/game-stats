@@ -5,6 +5,7 @@ from . import db
 from .games.mtg import FORMATS
 from .ranking import assign_ranks
 
+LOCATION = "MTG Application"
 MAX_PLAYERS = 12  # (the stats form allows 6, but a Two-Headed Giant or a big pod is still a real game)
 
 
@@ -96,9 +97,11 @@ def import_game(payload: dict, dry_run: bool = False) -> dict:
         row = db.match_row(existing)
         details = {**row["details"], **base}
         db.update_match(existing, row["played_on"], details, participants, played_at=row["played_at"],
-                        location_id=row["location_id"], duration_seconds=row["duration_seconds"] or duration)
+                        location_id=row["location_id"] or db.location_id_for(LOCATION),
+                        duration_seconds=row["duration_seconds"] or duration)
         return {**result, "match_id": existing, "created": False}
     note = "Imported from MTG Tabletop" + (" (Two-Headed Giant)" if payload.get("twoHeaded") else "")
-    match_id = db.insert_match("mtg", played_on, {**base, "notes": note}, participants, duration_seconds=duration)
+    match_id = db.insert_match("mtg", played_on, {**base, "notes": note}, participants,
+                                 location_id=db.location_id_for(LOCATION), duration_seconds=duration)
     db.link_tabletop_match(match_id, game_id)
     return {**result, "match_id": match_id}
