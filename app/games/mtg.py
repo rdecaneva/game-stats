@@ -16,6 +16,7 @@ class MagicTheGathering(Game):
     key = "mtg"
     name = "Magic: The Gathering"
     max_players = 6
+    bgg_id = 463
     icon = "mtg.svg"
     # Format/Turns/Notes/Deck used to be hardcoded here. They're seeded into the database
     # as ordinary per-game fields on first startup (see games/__init__.py:seed_default_fields)
