@@ -2,6 +2,7 @@ import json
 import os
 import re
 import secrets
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -12,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import api, auth, bgg, charts, db, oidc, orbit_import, planning_pdf, stats, tabletop_import
+from . import api, auth, backups, bgg, charts, db, oidc, orbit_import, planning_pdf, stats, tabletop_import
 from .db import (
     delete_added_game,
     delete_match,
@@ -37,7 +38,9 @@ BASE_DIR = Path(__file__).parent
 async def lifespan(_app: FastAPI):
     init_db()
     seed_default_fields()
+    task = asyncio.create_task(backups.scheduler())
     yield
+    task.cancel()
 
 
 app = FastAPI(title="Game Stats", lifespan=lifespan)
@@ -1110,11 +1113,39 @@ def _admin_page(request: Request, saved: bool = False, new_token: str | None = N
         request,
         "admin.html",
         {
-            "token_source": token_source, "saved": saved, "api_tokens": db.list_api_tokens(),
+            "token_source": token_source, "saved": saved, "backup": _backup_context(), "api_tokens": db.list_api_tokens(),
             "new_token": new_token, "token_name": token_name,
             "env_api_token": bool(os.environ.get("STATS_API_TOKEN")),
         },
     )
+
+
+def _backup_context() -> dict:
+    return {
+        **backups.settings(),
+        "configured": backups.configured(),
+        "snapshots": backups.list_backups()[:15],
+        "server_time": datetime.now().strftime("%H:%M"),
+    }
+
+
+@app.post("/admin/backups/schedule")
+async def save_backup_schedule(request: Request):
+    _require_admin(request)
+    form = await request.form()
+    error = backups.save_settings(
+        form.get("enabled") == "on", (form.get("time") or "").strip(), (form.get("keep_days") or "").strip()
+    )
+    if error:
+        raise HTTPException(status_code=422, detail=error)
+    return RedirectResponse("/admin?saved=true", status_code=303)
+
+
+@app.post("/admin/backups/run")
+async def run_backup_now(request: Request):
+    _require_admin(request)
+    await asyncio.to_thread(backups.run_now)
+    return RedirectResponse("/admin", status_code=303)
 
 
 @app.get("/admin", response_class=HTMLResponse)

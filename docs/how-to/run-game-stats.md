@@ -34,3 +34,9 @@ python3 -m venv .venv
 ## Version
 
 The version lives in `app/VERSION` (plain `MAJOR.MINOR.PATCH`) and shows in the bottom-right corner of every page. After a completed change, run `python3 scripts/bump-version.py` to raise the patch number; edit the file by hand for minor or major releases.
+
+## Backups
+
+Admins set the daily backup on the **Admin** page: on/off, time of day (server time), days to keep, plus a **Back up now** button and the list of recent snapshots.
+
+Snapshots (`YYYYMMDD-HHMMSS/stats.db` and `secret.key`) go to `BACKUP_HOST_DIR` on the host, mounted at `/backups` in the container. Point it at the NAS in `.env` and create a `.nas` marker file at its root (`touch "$BACKUP_HOST_DIR/.nas"`): without the marker the app treats storage as missing, so a NAS that failed to mount can't silently fill the local disk. Restore by stopping the container and copying a snapshot's `stats.db` over `data/stats.db`.

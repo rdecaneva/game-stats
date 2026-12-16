@@ -25,6 +25,40 @@
 </div>
 
 <div class="card">
+  <h2>Database backups</h2>
+  {% if not backup.configured %}
+  <p class="alert" role="alert">Backup storage isn't available: <code>BACKUP_DIR</code> is unset, or the NAS isn't mounted (no <code>.nas</code> marker). Nothing will be backed up.</p>
+  {% endif %}
+  <form method="post" action="/admin/backups/schedule">
+    <label class="field">
+      <span class="field-label"><input type="checkbox" name="enabled" {% if backup.enabled %}checked{% endif %}> Back up every day</span>
+    </label>
+    <label class="field">
+      <span class="field-label">Time of day (server time, now {{ backup.server_time }})</span>
+      <input type="time" name="time" value="{{ backup.time }}" required>
+    </label>
+    <label class="field">
+      <span class="field-label">Days to keep</span>
+      <input type="number" name="keep_days" min="1" max="3650" value="{{ backup.keep_days }}" required>
+    </label>
+    <button type="submit" class="btn btn-primary">Save schedule</button>
+  </form>
+  <form method="post" action="/admin/backups/run" class="inline-form">
+    <button type="submit" class="btn" {% if not backup.configured %}disabled{% endif %}>Back up now</button>
+  </form>
+  <p class="muted small">
+    {% if backup.last_run %}Last run {{ backup.last_run }}: {{ backup.last_result }}{% else %}No backup has run yet.{% endif %}
+  </p>
+  {% if backup.snapshots %}
+  <ul class="match-list">
+    {% for b in backup.snapshots %}
+    <li class="match">{{ b.time.strftime("%Y-%m-%d %H:%M") }} <span class="muted small">{{ (b.size / 1024) | round | int }} KB</span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+
+<div class="card">
   <h2>API tokens</h2>
   <p class="muted">
     Tokens let other apps (such as Orbit) read stats through the read-only API at <code>/api/v1</code>; see
