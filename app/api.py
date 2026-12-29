@@ -6,6 +6,7 @@ import secrets
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from . import db
+from .botc_stats import player_stats
 from .games import all_games
 
 PREFIX = "/api/v1"
@@ -183,6 +184,14 @@ def player(player_id: int):
             for k, c in sorted(per_game.items(), key=lambda kv: -kv[1][0])
         ],
     }
+
+
+@router.get("/players/{player_id}/botc")
+def player_botc(player_id: int):
+    """One player's Blood on the Clocktower totals over all their games: by side, character and script."""
+    if db.get_player(player_id) is None:
+        raise HTTPException(status_code=404, detail="Unknown player")
+    return player_stats(db.load_matches("botc"), player_id)
 
 
 @router.get("/matches")

@@ -74,3 +74,24 @@ def test_script_name_is_optional(client):
     r = post(client, game())
     m = client.get(f"/api/v1/matches/{r.json()['match_id']}", headers={"authorization": "Bearer read-secret"}).json()
     assert "script_name" not in m["details"]
+
+
+def test_player_totals_agree_with_the_group_tables_beyond_200_games(client):
+    from app import db
+    from app.games.botc import BloodOnTheClocktower
+    read = {"authorization": "Bearer read-secret"}
+    post(client, game())  # Ann: Empath, good, wins
+    ann = next(p["id"] for p in client.get("/api/v1/players", headers=read).json() if p["first_name"] == "Ann" or p["display_name"].startswith("Ann"))
+    for i in range(210):  # Ann as the Imp, evil: every third game is won
+        db.insert_match("botc", "2026-12-02", {"script": "Bad Moon Rising", "winner": "Evil" if i % 3 == 0 else "Good"},
+                        [{"player_id": ann, "label": "Ann", "is_player": True, "won": i % 3 == 0, "score": None, "rank": None, "details": {"character": "Imp", "alignment": "Evil"}}])
+    db.insert_match("botc", "2026-12-03", {"script": "Trouble Brewing", "winner": "Good"},
+                    [{"player_id": ann, "label": "Ann", "is_player": False, "won": False, "score": None, "rank": None, "details": {"character": "Storyteller"}}])
+    s = client.get(f"/api/v1/players/{ann}/botc", headers=read).json()
+    assert (s["games"], s["wins"], s["storyteller"], s["streak"]) == (211, 71, 1, -2)
+    assert s["sides"] == [{"name": "Evil", "games": 210, "wins": 70}, {"name": "Good", "games": 1, "wins": 1}]
+    assert [c["name"] for c in s["characters"]] == ["Imp", "Empath"] and [x["name"] for x in s["scripts"]] == ["Bad Moon Rising", "Trouble Brewing"]
+    row = next(r for r in BloodOnTheClocktower().stats(db.load_matches("botc"))[0].rows if r[0].startswith("Ann"))
+    assert [int(row[1]), int(row[2])] == [s["games"], s["wins"]]
+    assert client.get("/api/v1/players/9999/botc", headers=read).status_code == 404
+    assert client.get(f"/api/v1/players/{ann}/botc").status_code == 401
