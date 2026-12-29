@@ -130,18 +130,24 @@ CREATE TABLE IF NOT EXISTS plans (
     notes      TEXT NOT NULL DEFAULT '',
     chores     TEXT NOT NULL DEFAULT '[]',
     food       TEXT NOT NULL DEFAULT '[]',
+    time_zone  TEXT NOT NULL DEFAULT '',
+    storyteller_id INTEGER REFERENCES players(id) ON DELETE SET NULL,
+    script     TEXT NOT NULL DEFAULT '',
+    lobby      TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 -- A plan's roster: who's invited and who has confirmed. A row's absence means
 -- "not invited" — dropping a row (e.g. when unchecking invited on save) also
 -- drops any confirmation, same as never having been asked.
+-- answer: '', 'yes', 'maybe' or 'no'. confirmed goes with it (yes), and is all that rows from before answers have.
 CREATE TABLE IF NOT EXISTS plan_players (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     plan_id   INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
     player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
     invited   INTEGER NOT NULL DEFAULT 1,
     confirmed INTEGER NOT NULL DEFAULT 0,
+    answer    TEXT NOT NULL DEFAULT '',
     UNIQUE(plan_id, player_id)
 );
 
@@ -228,6 +234,14 @@ def init_db() -> None:
             conn.execute("ALTER TABLE matches ADD COLUMN played_at TEXT")
         if "synced_at" not in _columns(conn, "games"):
             conn.execute("ALTER TABLE games ADD COLUMN synced_at TEXT")
+        # Plans from before the Ravenswood Table showed them had no time zone, Storyteller, script, lobby or answers.
+        plan_cols = _columns(conn, "plans")
+        for col, kind in (("time_zone", "TEXT NOT NULL DEFAULT ''"), ("storyteller_id", "INTEGER REFERENCES players(id) ON DELETE SET NULL"),
+                          ("script", "TEXT NOT NULL DEFAULT ''"), ("lobby", "TEXT NOT NULL DEFAULT ''")):
+            if col not in plan_cols:
+                conn.execute(f"ALTER TABLE plans ADD COLUMN {col} {kind}")
+        if "answer" not in _columns(conn, "plan_players"):
+            conn.execute("ALTER TABLE plan_players ADD COLUMN answer TEXT NOT NULL DEFAULT ''")
         # Older participants required a player and had no guest, non-player, score or rank.
         # SQLite can't drop NOT NULL in place, so rebuild the table and keep the rows.
         if "label" not in _columns(conn, "participants"):
@@ -874,12 +888,16 @@ def _plan(row) -> dict:
         "notes": row["notes"],
         "chores": json.loads(row["chores"]),
         "food": json.loads(row["food"]),
+        "time_zone": row["time_zone"],
+        "storyteller_id": row["storyteller_id"],
+        "script": json.loads(row["script"]) if row["script"] else None,
+        "lobby": row["lobby"],
     }
 
 
 def list_plans(viewer_id: int, is_admin: bool) -> list[dict]:
     """Plans visible to this viewer: everything for an admin, otherwise only plans
-    they own or were invited to — a plan is invisible to anyone else."""
+    they own, run as Storyteller or were invited to — a plan is invisible to anyone else."""
     with connect() as conn:
         if is_admin:
             rows = conn.execute(
@@ -889,9 +907,9 @@ def list_plans(viewer_id: int, is_admin: bool) -> list[dict]:
             rows = conn.execute(
                 """SELECT DISTINCT p.* FROM plans p
                    LEFT JOIN plan_players pp ON pp.plan_id = p.id AND pp.player_id = ?
-                   WHERE p.owner_id = ? OR pp.invited = 1
+                   WHERE p.owner_id = ? OR p.storyteller_id = ? OR pp.invited = 1
                    ORDER BY p.planned_on DESC, p.id DESC""",
-                (viewer_id, viewer_id),
+                (viewer_id, viewer_id, viewer_id),
             ).fetchall()
     return [_plan(r) for r in rows]
 
@@ -906,7 +924,7 @@ def plan_roster(plan_id: int) -> list[dict]:
     with connect() as conn:
         rows = conn.execute(
             """SELECT pl.id AS player_id, pl.first_name, pl.last_name, pl.nickname,
-                      pp.invited, pp.confirmed
+                      pp.invited, pp.confirmed, pp.answer
                FROM plan_players pp JOIN players pl ON pl.id = pp.player_id
                WHERE pp.plan_id = ? ORDER BY pl.first_key, pl.last_key, pl.nick_key""",
             (plan_id,),
@@ -917,6 +935,7 @@ def plan_roster(plan_id: int) -> list[dict]:
             "display": display_name(r["first_name"], r["last_name"], r["nickname"]),
             "invited": bool(r["invited"]),
             "confirmed": bool(r["confirmed"]),
+            "answer": r["answer"] or ("yes" if r["confirmed"] else ""),
         }
         for r in rows
     ]
@@ -941,10 +960,12 @@ def save_plan(
     food: list[dict],
     invited_ids: list[int],
     plan_id: int | None = None,
+    **more,
 ) -> int:
     """Create or update a plan's details and its invited roster. Players kept on the
     roster keep whatever confirmation they already had; anyone dropped loses it too,
-    since a dropped invite means they were never asked for this round."""
+    since a dropped invite means they were never asked for this round. `more`: time_zone, storyteller_id
+    and script; what is not given stays as it was."""
     with connect() as conn:
         if plan_id is None:
             cur = conn.execute(
@@ -960,16 +981,21 @@ def save_plan(
                 (game, planned_on, planned_at, notes, json.dumps(chores), json.dumps(food), plan_id),
             )
         existing = {
-            r["player_id"]: r["confirmed"]
+            r["player_id"]: (r["confirmed"], r["answer"])
             for r in conn.execute(
-                "SELECT player_id, confirmed FROM plan_players WHERE plan_id = ?", (plan_id,)
+                "SELECT player_id, confirmed, answer FROM plan_players WHERE plan_id = ?", (plan_id,)
             ).fetchall()
         }
         conn.execute("DELETE FROM plan_players WHERE plan_id = ?", (plan_id,))
         conn.executemany(
-            "INSERT INTO plan_players (plan_id, player_id, invited, confirmed) VALUES (?, ?, 1, ?)",
-            [(plan_id, pid, existing.get(pid, 0)) for pid in invited_ids],
+            "INSERT INTO plan_players (plan_id, player_id, invited, confirmed, answer) VALUES (?, ?, 1, ?, ?)",
+            [(plan_id, pid, *existing.get(pid, (0, ""))) for pid in invited_ids],
         )
+        if "script" in more:
+            more["script"] = json.dumps(more["script"]) if more["script"] else ""
+        for col in ("time_zone", "storyteller_id", "script"):
+            if col in more:
+                conn.execute(f"UPDATE plans SET {col} = ? WHERE id = ?", (more[col], plan_id))
     return plan_id
 
 
@@ -1001,9 +1027,23 @@ def set_plan_access(plan_id: int, player_ids: list[int]) -> None:
 def set_confirmed(plan_id: int, player_id: int, confirmed: bool) -> None:
     with connect() as conn:
         conn.execute(
-            "UPDATE plan_players SET confirmed = ? WHERE plan_id = ? AND player_id = ?",
-            (int(confirmed), plan_id, player_id),
+            "UPDATE plan_players SET confirmed = ?, answer = ? WHERE plan_id = ? AND player_id = ?",
+            (int(confirmed), "yes" if confirmed else "", plan_id, player_id),
         )
+
+
+def set_answer(plan_id: int, player_id: int, answer: str) -> None:
+    """yes, maybe or no. Only a yes counts as confirmed."""
+    with connect() as conn:
+        conn.execute(
+            "UPDATE plan_players SET confirmed = ?, answer = ? WHERE plan_id = ? AND player_id = ?",
+            (int(answer == "yes"), answer, plan_id, player_id),
+        )
+
+
+def set_lobby(plan_id: int, lobby: str) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE plans SET lobby = ? WHERE id = ?", (lobby, plan_id))
 
 
 def clone_plan(plan_id: int, owner_id: int) -> int | None:
@@ -1015,9 +1055,10 @@ def clone_plan(plan_id: int, owner_id: int) -> int | None:
     invited_ids = [r["player_id"] for r in plan_roster(plan_id) if r["invited"]]
     with connect() as conn:
         cur = conn.execute(
-            """INSERT INTO plans (owner_id, game, planned_on, planned_at, notes, chores, food)
-               VALUES (?, ?, '', NULL, ?, ?, ?)""",
-            (owner_id, plan["game"], plan["notes"], json.dumps(plan["chores"]), json.dumps(plan["food"])),
+            """INSERT INTO plans (owner_id, game, planned_on, planned_at, notes, chores, food, time_zone, storyteller_id, script)
+               VALUES (?, ?, '', NULL, ?, ?, ?, ?, ?, ?)""",
+            (owner_id, plan["game"], plan["notes"], json.dumps(plan["chores"]), json.dumps(plan["food"]),
+             plan["time_zone"], plan["storyteller_id"], json.dumps(plan["script"]) if plan["script"] else ""),
         )
         new_id = cur.lastrowid
         conn.executemany(

@@ -18,19 +18,19 @@
   </div>
 </div>
 
-<p class="muted">{{ plan.planned_on }}{% if plan.planned_at %} at {{ plan.planned_at }}{% endif %}</p>
+<p class="muted">{{ plan.planned_on }}{% if plan.planned_at %} at {{ plan.planned_at }}{% if plan.time_zone %} ({{ plan.time_zone|replace('_', ' ') }}){% endif %}{% endif %}{% if plan.script %} · {{ plan.script.name or 'Custom script' }}{% endif %}</p>
 
 <section class="card">
   <h2>Players</h2>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Player</th><th>Invited</th><th>Confirmed</th><th></th></tr></thead>
+      <thead><tr><th>Player</th><th>Invited</th><th>Answer</th><th></th></tr></thead>
       <tbody>
         {% for r in roster %}
         <tr>
           <td>{{ r.display }}</td>
           <td>{{ "✓" if r.invited else "" }}</td>
-          <td>{{ "✓" if r.confirmed else "" }}</td>
+          <td>{{ "✓ Yes" if r.confirmed else r.answer|capitalize }}</td>
           <td>
             {% if r.player_id == viewer_id %}
             <form method="post" action="/planning/{{ plan.id }}/players/{{ viewer_id }}/confirm" class="inline-form">

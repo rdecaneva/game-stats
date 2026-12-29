@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import api, auth, backups, bgg, botc_import, charts, db, oidc, orbit_import, planning_pdf, stats, tabletop_import
+from . import api, auth, backups, bgg, botc_import, charts, db, oidc, orbit_import, plan_api, planning_pdf, stats, tabletop_import
 from .db import (
     delete_added_game,
     delete_match,
@@ -91,6 +91,7 @@ def _is_public(path: str) -> bool:
 
 
 app.include_router(api.router)
+app.include_router(plan_api.router)
 
 
 @app.middleware("http")
@@ -1214,6 +1215,7 @@ def _require_plan_view(request: Request, plan_id: int) -> dict:
     visible = viewer and (
         viewer["is_admin"]
         or plan["owner_id"] == viewer["id"]
+        or plan["storyteller_id"] == viewer["id"]
         or db.is_invited(plan_id, viewer["id"])
         or db.has_plan_access(plan_id, viewer["id"])
     )
@@ -1289,6 +1291,8 @@ def _parse_plan_form(form) -> tuple[dict, list[int], list[int], list[str]]:
         "chores": _parse_table_rows(form.get("chores")),
         "food": _parse_table_rows(form.get("food")),
     }
+    if plan_api.valid_zone(form.get("time_zone")):
+        fields["time_zone"] = form["time_zone"]
     invited_ids, name_errors = _resolve_invited_names(form.getlist("invited_name"))
     errors += name_errors
     access_ids = [int(v) for v in form.getlist("access") if v.isdigit()]
@@ -1387,6 +1391,7 @@ def edit_plan_form(request: Request, plan_id: int):
         "notes": plan["notes"],
         "chores": json.dumps(plan["chores"]),
         "food": json.dumps(plan["food"]),
+        "time_zone": plan["time_zone"],
     }
     invited_names = [r["display"] for r in db.plan_roster(plan_id) if r["invited"]]
     return _render_plan_form(

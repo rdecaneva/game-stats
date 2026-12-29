@@ -44,9 +44,14 @@
     <input type="date" name="planned_on" value="{{ values.get('planned_on') or '' }}" required>
   </label>
   <label class="field">
-    <span class="field-label">Time</span>
+    <span class="field-label">Time <small class="muted" id="plan-zone"></small></span>
     <input type="time" name="planned_at" value="{{ values.get('planned_at') or '' }}">
   </label>
+  <input type="hidden" name="time_zone" id="plan-zone-value" value="{{ values.get('time_zone') or '' }}">
+  <script>
+    // the zone the time is meant in: the one the plan has, or this browser's for a new one
+    (() => { const z = document.getElementById("plan-zone-value"); z.value ||= Intl.DateTimeFormat().resolvedOptions().timeZone || ""; document.getElementById("plan-zone").textContent = z.value ? `(${z.value.replaceAll("_", " ")})` : ""; })();
+  </script>
   <label class="field">
     <span class="field-label">Notes</span>
     <textarea name="notes" rows="3">{{ values.get('notes') or '' }}</textarea>
