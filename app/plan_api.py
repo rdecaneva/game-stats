@@ -171,6 +171,16 @@ async def change(plan_id: int, request: Request):
     return _out(db.get_plan(plan_id))
 
 
+@router.delete("/plans/{plan_id}")
+def cancel(plan_id: int, player_id: int):
+    """Only its owner. It is gone for everyone; the calling app tells them."""
+    plan = _mine(plan_id, player_id)
+    if plan["owner_id"] != player_id:
+        raise HTTPException(status_code=403, detail="Only the host can cancel this plan")
+    db.delete_plan(plan_id)
+    return {"ok": True}
+
+
 @router.get("/plans/{plan_id}/emails")
 def emails(plan_id: int, player_id: int):
     """Where to send the invitations: the host, the Storyteller and everyone invited, asked for by the host. The only

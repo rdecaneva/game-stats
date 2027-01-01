@@ -93,6 +93,17 @@ def test_addresses_are_for_the_host_only(client):
     assert "@" not in client.get(f"/api/v1/plans?player_id={ann}").text and "@" not in client.get("/api/v1/players").text
 
 
+def test_only_the_host_cancels(client):
+    p, other, (ann, bob, cy, dee) = make(client), make(client), client.ids
+    url = f"/api/v1/plans/{p['id']}"
+    assert [client.delete(f"{url}?player_id={i}").status_code for i in (bob, cy, dee)] == [403, 403, 404]
+    assert client.delete(f"{url}?player_id={ann}", headers={"authorization": "Bearer read-secret"}).status_code == 401
+    assert len(seen(client, bob)) == 2
+    assert client.delete(f"{url}?player_id={ann}").status_code == 200
+    assert seen(client, ann) == seen(client, bob) == seen(client, cy) == [other["id"]]
+    assert client.delete(f"{url}?player_id={ann}").status_code == 404
+
+
 def test_find_by_email(client):
     assert client.post("/api/v1/players/find", json={"email": " BOB@example.com "}).json()["id"] == client.ids[1]
     assert client.post("/api/v1/players/find", json={"email": "zed@example.com"}).status_code == 404

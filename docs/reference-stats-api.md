@@ -13,13 +13,14 @@ Bearer-token JSON API under `/api/v1`. Set `STATS_API_TOKEN` in `.env` (for exam
 
 ## Plans
 
-These routes need a **Read / Write** token (or `BOTC_IMPORT_TOKEN`), also to read: a plan is private to its owner, its Storyteller and the people invited. The calling app says for which player it asks with `player_id`, and must itself know who is signed in. Bodies are JSON. All but the first and `emails` return the plan: `{id, game, planned_on, planned_at, time_zone, starts_at, notes, script, lobby, owner, storyteller, players}`.
+These routes need a **Read / Write** token (or `BOTC_IMPORT_TOKEN`), also to read: a plan is private to its owner, its Storyteller and the people invited. The calling app says for which player it asks with `player_id`, and must itself know who is signed in. Bodies are JSON. All but the first, `DELETE` and `emails` return the plan: `{id, game, planned_on, planned_at, time_zone, starts_at, notes, script, lobby, owner, storyteller, players}`.
 
 | Route | Does |
 | --- | --- |
 | `GET /api/v1/plans?player_id=&game=&since=` | `{plans}` that player made, runs or is invited to, soonest first. `since` (a date) leaves out earlier ones |
 | `POST /api/v1/plans` | makes one, owned by `player_id`: `planned_on`, `planned_at` (HH:MM), `time_zone` (such as `Europe/Paris`), `notes`, `invited_ids`, `storyteller_id`, `script` (`{name, author, roles}`) |
 | `PUT /api/v1/plans/{id}` | changes what is sent and keeps the rest. Only for its owner |
+| `DELETE /api/v1/plans/{id}?player_id=` | deletes it for everyone. Only for its owner |
 | `GET /api/v1/plans/{id}/emails?player_id=` | `{people: [{id, name, email}]}`: the host, the Storyteller and everyone invited, to send them the invitation. Only for its owner. `email` is empty if they have none. The calling app must not show the addresses |
 | `POST /api/v1/plans/{id}/answer` | `answer`: `yes`, `maybe` or `no`, for `player_id`, who must be invited |
 | `POST /api/v1/plans/{id}/lobby` | `lobby`: the code of the open game, or empty. Only for the owner and the Storyteller |
