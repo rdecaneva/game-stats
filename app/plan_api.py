@@ -171,6 +171,19 @@ async def change(plan_id: int, request: Request):
     return _out(db.get_plan(plan_id))
 
 
+@router.get("/plans/{plan_id}/emails")
+def emails(plan_id: int, player_id: int):
+    """Where to send the invitations: the host, the Storyteller and everyone invited, asked for by the host. The only
+    place where the API gives addresses. The calling app sends the emails and must not show the addresses to anyone."""
+    plan = _mine(plan_id, player_id)
+    if plan["owner_id"] != player_id:
+        raise HTTPException(status_code=403, detail="Only the host can send invitations")
+    invited = [r["player_id"] for r in db.plan_roster(plan_id) if r["invited"]]
+    ids = dict.fromkeys(i for i in (plan["owner_id"], plan["storyteller_id"], *invited) if i)
+    found = [p for p in map(db.get_player, ids) if p]
+    return {"people": [{"id": p["id"], "name": p["display"], "email": p["email"] or ""} for p in found]}
+
+
 @router.post("/plans/{plan_id}/answer")
 async def answer(plan_id: int, request: Request):
     """yes, maybe or no, for the player it is asked for and nobody else."""

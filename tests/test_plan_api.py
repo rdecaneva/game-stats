@@ -83,6 +83,16 @@ def test_the_lobby_is_opened_by_the_host_or_the_storyteller(client):
     assert client.post(url, json={"player_id": ann, "lobby": "http://evil"}).status_code == 422
 
 
+def test_addresses_are_for_the_host_only(client):
+    p, (ann, bob, cy, dee) = make(client), client.ids
+    url = f"/api/v1/plans/{p['id']}/emails?player_id="
+    assert {x["id"]: x["email"] for x in client.get(f"{url}{ann}").json()["people"]} == {ann: "ann@example.com", bob: "bob@example.com", cy: "cy@example.com"}
+    assert client.get(f"{url}{bob}").status_code == client.get(f"{url}{cy}").status_code == 403
+    assert client.get(f"{url}{dee}").status_code == 404
+    assert client.get(f"{url}{ann}", headers={"authorization": "Bearer read-secret"}).status_code == 401
+    assert "@" not in client.get(f"/api/v1/plans?player_id={ann}").text and "@" not in client.get("/api/v1/players").text
+
+
 def test_find_by_email(client):
     assert client.post("/api/v1/players/find", json={"email": " BOB@example.com "}).json()["id"] == client.ids[1]
     assert client.post("/api/v1/players/find", json={"email": "zed@example.com"}).status_code == 404

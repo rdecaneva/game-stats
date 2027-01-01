@@ -1,5 +1,6 @@
 """Read-only JSON API (/api/v1). Bearer-token auth, separate from browser sessions and from the
-import token. Exposes names and results only: never email, phone or notes."""
+import token. Exposes names and results only: never email, phone or notes.
+The one exception is in plan_api.py: the addresses for the invitations to a plan, for its host."""
 import os
 import secrets
 
